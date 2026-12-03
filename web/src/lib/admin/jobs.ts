@@ -34,6 +34,7 @@ const KINDS: Record<string, string> = {
   import_review: 'Review an older archive',
   import: 'Import an older archive',
   consolidate: 'Consolidate an import',
+  identify: 'Give calls without a talkgroup theirs',
 };
 
 export const kindName = (kind: string) => KINDS[kind] ?? kind;

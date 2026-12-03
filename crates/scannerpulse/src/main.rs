@@ -73,6 +73,7 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse talkgroup transcribe SYSTEM/NUMBER on|off
        scannerpulse talkgroup rename SYSTEM/NUMBER NAME
        scannerpulse talkgroups uncorrected
+       scannerpulse talkgroups identify [--confirm identify]
        scannerpulse talkgroup correct SYSTEM/NUMBER [--confirm NAME]
        scannerpulse talkgroup merge SYSTEM/NUMBER --into SYSTEM/NUMBER [--confirm NAME]
        scannerpulse talkgroup purge SYSTEM/NUMBER [--confirm NAME]
@@ -433,6 +434,8 @@ enum Data {
         talkgroup: String,
         confirm: Option<String>,
     },
+    /// Calls filed without a talkgroup get the one their file name names.
+    Identify { confirm: Option<String> },
 }
 
 /// The recorders: the SDRTrunk folders ingest takes calls from.
@@ -1011,6 +1014,12 @@ fn parse(args: &[&str]) -> Option<Command> {
         }),
         ["talkgroups"] => Some(Command::Talkgroups),
         ["talkgroups", "uncorrected"] => Some(Command::Uncorrected),
+        ["talkgroups", "identify", rest @ ..] => {
+            let found = flags(rest, &[], &["--confirm"], &[])?;
+            Some(Command::Data(Data::Identify {
+                confirm: found.get("--confirm").map(|c| c.to_string()),
+            }))
+        }
         ["talkgroup", "correct", talkgroup, rest @ ..] => {
             let found = flags(rest, &[], &["--confirm"], &[])?;
             Some(Command::Data(Data::Correct {
@@ -1229,7 +1238,9 @@ fn changes_something(command: &Command) -> bool {
         Command::Favorites(favorites) => !matches!(favorites, Favorites::List),
         // Asked to type a name or a word (`--confirm` gives it): each
         // succeeds only once it was typed, and the change is made.
-        Command::Data(Data::Correct { .. } | Data::Merge { .. } | Data::Purge { .. })
+        Command::Data(
+            Data::Correct { .. } | Data::Merge { .. } | Data::Purge { .. } | Data::Identify { .. },
+        )
         | Command::Storage(
             StorageCommand::Move { .. }
             | StorageCommand::PurgeBefore { .. }
@@ -2761,6 +2772,19 @@ async fn data_command(command: Data) -> CommandResult {
             let (job, count) =
                 scannerpulse::data::start_purge(&mut conn, id, &confirm, &by).await?;
             (job, format!("purge {count} calls"))
+        }
+        Data::Identify { confirm } => {
+            let preview = scannerpulse::data::identify_preview(&mut conn).await?;
+            println!(
+                "{} calls filed without a talkgroup get the one their file name names ({} talkgroups, {} of them new, named Unidentified NUMBER until a recorder sends a name); their files are then corrected; {} calls give no system or no number and stay as they are",
+                preview.calls, preview.talkgroups, preview.new_talkgroups, preview.left
+            );
+            let confirm = typed(
+                confirm,
+                &format!("type {} to start: ", scannerpulse::data::IDENTIFY_CONFIRM),
+            )?;
+            let (job, count) = scannerpulse::data::start_identify(&mut conn, &confirm, &by).await?;
+            (job, format!("identify {count} calls"))
         }
     };
     println!("job {job} is started: {what}; `scannerpulse jobs show {job}` follows it");
@@ -4498,6 +4522,17 @@ mod tests {
             parse(&["talkgroups", "uncorrected"]),
             Some(Command::Uncorrected)
         );
+        assert_eq!(
+            parse(&["talkgroups", "identify", "--confirm", "identify"]),
+            Some(Command::Data(Data::Identify {
+                confirm: Some("identify".into())
+            }))
+        );
+        assert_eq!(
+            parse(&["talkgroups", "identify"]),
+            Some(Command::Data(Data::Identify { confirm: None }))
+        );
+        assert_eq!(parse(&["talkgroups", "identify", "--yes"]), None);
     }
 
     #[test]

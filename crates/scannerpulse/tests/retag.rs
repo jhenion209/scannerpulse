@@ -104,6 +104,26 @@ fn the_rest_of_what_the_reader_reads_is_kept() {
 }
 
 #[test]
+fn a_bare_number_title_is_given_its_talkgroups_name() {
+    let name = "20310115_120000_SYSA_SYSA-P25_North__TO_7001_FROM_711351.mp3";
+    let data = common::tagged(&tag(Some("7001")), 2);
+    assert_eq!(
+        reader::describe(name, &reader::tags(&data)).talkgroup,
+        None,
+        "a bare number names no talkgroup to the reader"
+    );
+    let done = retag(name, &data, &tg(7001, "Unidentified 7001"), None).unwrap();
+    assert_eq!(done.name, name);
+    assert_eq!(
+        reader::tags(&done.data).title.as_deref(),
+        Some("7001\"Unidentified 7001\"")
+    );
+    assert_eq!(audio(&done.data), audio(&data));
+    // Another talkgroup's number is not rewritten into this one.
+    assert!(retag(name, &data, &tg(7002, "Group 7002"), None).is_err());
+}
+
+#[test]
 fn a_file_whose_talkgroup_cannot_be_rewritten_is_refused() {
     // A patch's title names the talkgroup only by its first number.
     let patch = common::tagged(&tag(Some("P:127,128 \"Alpha\"")), 1);
