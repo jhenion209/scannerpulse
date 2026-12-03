@@ -1754,3 +1754,214 @@ async fn a_file_that_stops_answering_fails_a_purge_instead_of_holding_it(pool: P
     assert!(job.message.contains("did not answer"), "{}", job.message);
     assert_eq!(rel_of(&pool, call).await, rel);
 }
+
+/// Writes `data` at `rel` under `root` and records a call of no talkgroup at
+/// `at`, of SYSA's site North when `site` is set, titled `title`, as the
+/// filer recorded a file whose title was a bare number.
+#[allow(clippy::too_many_arguments)]
+async fn filed_unidentified(
+    pool: &PgPool,
+    places: (i16, i16),
+    root: &std::path::Path,
+    rel: &str,
+    data: Vec<u8>,
+    at: chrono::DateTime<Utc>,
+    site: bool,
+    title: &str,
+) -> i64 {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+    scannerpulse::store::ensure_partition(pool, at)
+        .await
+        .unwrap();
+    let system = common::talkgroup(pool, "SYSA", 127).await;
+    let site: Option<i32> = if site {
+        Some(
+            sqlx::query_scalar(
+                "INSERT INTO sites (system_id, name) \
+                 SELECT system_id, 'North' FROM talkgroups WHERE id = $1 \
+                 ON CONFLICT (system_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+            )
+            .bind(system)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        )
+    } else {
+        None
+    };
+    let (location, source) = places;
+    sqlx::query_scalar(
+        "INSERT INTO calls (started_at, duration_ms, talkgroup_id, site_id, title, source_id, location_id, rel_path) \
+         VALUES ($1, 2000, NULL, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(at)
+    .bind(site)
+    .bind(title)
+    .bind(source)
+    .bind(location)
+    .bind(rel)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_identification_files_calls_under_the_talkgroup_their_name_gives(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("archive");
+    let places = common::seed_places(&pool, &root, &dir.path().join("in")).await;
+    let at = |minute| Utc.with_ymd_and_hms(2031, 3, 1, 12, minute, 0).unwrap();
+    let known_name = "20310301_120000_SYSA_SYSA-P25_North__TO_127_FROM_711351.mp3";
+    let new_name = "20310301_120100_SYSA_SYSA-P25_North__TO_7001_FROM_711351.mp3";
+    let known = filed_unidentified(
+        &pool,
+        places,
+        &root,
+        &format!("2031-03-01/Unknown/{known_name}"),
+        common::tagged(&tag(Some("127")), 2),
+        at(0),
+        true,
+        "127",
+    )
+    .await;
+    let new = filed_unidentified(
+        &pool,
+        places,
+        &root,
+        &format!("2031-03-01/Unknown/{new_name}"),
+        common::tagged(&tag(Some("7001")), 2),
+        at(1),
+        true,
+        "7001",
+    )
+    .await;
+    // No site, so no system; and a name that gives no number.
+    let no_site_rel = "2031-03-01/Unknown/20310301_120200_SYSA_SYSA-P25_North__TO_128.mp3";
+    let no_site = filed_unidentified(
+        &pool,
+        places,
+        &root,
+        no_site_rel,
+        common::tagged(&tag(Some("128")), 1),
+        at(2),
+        false,
+        "128",
+    )
+    .await;
+    let no_number_rel = "2031-03-01/Unknown/20310301_120300.mp3";
+    let no_number = filed_unidentified(
+        &pool,
+        places,
+        &root,
+        no_number_rel,
+        common::tagged(&tag(None), 1),
+        at(3),
+        true,
+        "x",
+    )
+    .await;
+
+    let mut conn = pool.acquire().await.unwrap();
+    let preview = scannerpulse::data::identify_preview(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            preview.calls,
+            preview.talkgroups,
+            preview.new_talkgroups,
+            preview.left
+        ),
+        (2, 2, 1, 2)
+    );
+    assert!(
+        scannerpulse::data::start_identify(&mut conn, "yes", "ann")
+            .await
+            .is_err(),
+        "only the word confirms"
+    );
+    let (job, count) = scannerpulse::data::start_identify(&mut conn, "identify", "ann")
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    run_jobs(&pool).await;
+
+    let ended = scannerpulse::jobs::get(&pool, job).await.unwrap().unwrap();
+    assert_eq!(ended.state, "done", "{}", ended.message);
+    assert!(
+        ended.message.starts_with(
+            "2 calls given their talkgroup (2 talkgroups); 2 files corrected, 0 refused, 0 missing"
+        ),
+        "{}",
+        ended.message
+    );
+    let row = |call: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<i64>, Option<String>, Option<String>, String)>(
+                "SELECT t.number, t.name, c.title, c.rel_path FROM calls c \
+                 LEFT JOIN talkgroups t ON t.id = c.talkgroup_id WHERE c.id = $1",
+            )
+            .bind(call)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // A known talkgroup keeps its name; the file moves under it and its
+    // title names it.
+    let known_rel = format!("2031-03-01/127-Group 127/{known_name}");
+    assert_eq!(
+        row(known).await,
+        (Some(127), Some("Group 127".into()), None, known_rel.clone())
+    );
+    assert_eq!(
+        scannerpulse::reader::tags(&std::fs::read(root.join(&known_rel)).unwrap())
+            .title
+            .as_deref(),
+        Some("127\"Group 127\"")
+    );
+    // A new one is added under the placeholder.
+    let new_rel = format!("2031-03-01/7001-Unidentified 7001/{new_name}");
+    assert_eq!(
+        row(new).await,
+        (
+            Some(7001),
+            Some("Unidentified 7001".into()),
+            None,
+            new_rel.clone()
+        )
+    );
+    assert!(root.join(&new_rel).exists());
+    assert!(
+        !root
+            .join(format!("2031-03-01/Unknown/{known_name}"))
+            .exists()
+    );
+    assert!(!root.join(format!("2031-03-01/Unknown/{new_name}")).exists());
+    // The calls that give no system or no number stay as they were.
+    assert_eq!(
+        row(no_site).await,
+        (None, None, Some("128".into()), no_site_rel.into())
+    );
+    assert_eq!(
+        row(no_number).await,
+        (None, None, Some("x".into()), no_number_rel.into())
+    );
+    let proposals: i64 = sqlx::query_scalar("SELECT count(*) FROM name_proposals")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(proposals, 0, "the placeholder is never proposed");
+    let uncorrected: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM talkgroups WHERE NOT files_correct")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        uncorrected, 0,
+        "both talkgroups' files are where their names put them"
+    );
+}

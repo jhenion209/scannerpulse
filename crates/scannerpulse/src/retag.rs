@@ -127,7 +127,8 @@ fn with_first(first: String, rest: Option<&str>) -> String {
     }
 }
 
-/// Names `to` in the title; false when the title names no talkgroup.
+/// Names `to` in the title; false when the title names no talkgroup, or a
+/// bare number other than `to`'s.
 fn retitle(tag: &mut id3::Tag, to: &Talkgroup) -> bool {
     let Some(title) = tag.title().map(str::to_string) else {
         return false;
@@ -139,6 +140,10 @@ fn retitle(tag: &mut id3::Tag, to: &Talkgroup) -> bool {
         format!("{}\"{}\"{after}", to.number, to.name)
     } else if reader::channel(first).is_some() {
         token(to)
+    } else if first.trim() == to.number.to_string() {
+        // A bare number, as a recorder titles a talkgroup it has no name for:
+        // only the talkgroup it names is written in.
+        format!("{}\"{}\"", to.number, to.name)
     } else {
         return false;
     };

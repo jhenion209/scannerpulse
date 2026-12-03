@@ -934,6 +934,15 @@ already set in the environment wins. So far:
   `/` or `_` in a file name without a title) is refused and stays; files in
   read-only locations stay too. The talkgroup leaves the list when none of
   its calls is left in another folder.
+- `talkgroups identify [--confirm identify]` shows how many calls were filed
+  without a talkgroup although their file name gives one (`__TO_<number>`)
+  and their site gives the system, as when a recorder titles a talkgroup it
+  has no name for with a bare number; once `identify` is typed, a job gives
+  each such call that talkgroup, in steps. A talkgroup it does not know is
+  added as `Unidentified <number>`, which a recorder's real name replaces;
+  a known one keeps its name. The files of each talkgroup that got calls
+  are then corrected, as `talkgroup correct` does, out of `<day>/Unknown/`.
+  Calls that give no system or no number stay as they are.
 - `talkgroup merge SYSTEM/NUMBER --into SYSTEM/NUMBER [--confirm NAME]`
   (and `GET /api/admin/talkgroups/<id>/merge?into=<id>`, then `POST` with
   `into` and `confirm`) joins two talkgroups of one system, for example two

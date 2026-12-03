@@ -35,10 +35,13 @@ pub enum Kind {
     Import,
     /// Copies an import's calls into the main archive, as a move does.
     Consolidate,
+    /// Gives each call filed without a talkgroup the one its file name
+    /// names, then corrects those talkgroups' files.
+    Identify,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Queue,
         Kind::AsrRun,
         Kind::Correct,
@@ -49,6 +52,7 @@ impl Kind {
         Kind::ImportReview,
         Kind::Import,
         Kind::Consolidate,
+        Kind::Identify,
     ];
 
     /// Whether the job changes archive files: a step of the conversion and
@@ -63,6 +67,7 @@ impl Kind {
                 | Kind::PurgeBefore
                 | Kind::Import
                 | Kind::Consolidate
+                | Kind::Identify
         )
     }
 
@@ -78,6 +83,7 @@ impl Kind {
             Kind::ImportReview => "import_review",
             Kind::Import => "import",
             Kind::Consolidate => "consolidate",
+            Kind::Identify => "identify",
         }
     }
 
@@ -93,6 +99,7 @@ impl Kind {
             "import_review" => Some(Kind::ImportReview),
             "import" => Some(Kind::Import),
             "consolidate" => Some(Kind::Consolidate),
+            "identify" => Some(Kind::Identify),
             _ => None,
         }
     }
@@ -434,7 +441,7 @@ pub async fn step(
     let outcome = if job.stop_requested {
         if matches!(
             Kind::parse(&job.kind),
-            Some(Kind::Correct | Kind::Merge | Kind::Purge)
+            Some(Kind::Correct | Kind::Merge | Kind::Purge | Kind::Identify)
         ) {
             // The files its last step replaced go before it stops: a later
             // job would not know them.
@@ -460,6 +467,9 @@ pub async fn step(
             }
             Some(Kind::Consolidate) => {
                 crate::consolidate::step(&mut tx, &job, context.file_limit).await?
+            }
+            Some(Kind::Identify) => {
+                crate::data::identify_step(&mut tx, &job, context.file_limit).await?
             }
             None => Outcome::Failed(format!("no runner knows jobs of the kind {:?}", job.kind)),
         }

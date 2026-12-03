@@ -1071,6 +1071,296 @@ pub(crate) async fn merge_step(
     })
 }
 
+/// SQL: the talkgroup number the file name of the call `c` gives,
+/// `__TO_<number>`; NULL when it gives none.
+macro_rules! named_number {
+    () => {
+        "substring(c.rel_path from '__TO_([0-9]{1,18})(?:_|\\.)')::bigint"
+    };
+}
+
+/// SQL: the calls `c`, with their site `si`, filed without a talkgroup.
+macro_rules! unidentified {
+    () => {
+        "calls c LEFT JOIN sites si ON si.id = c.site_id WHERE c.talkgroup_id IS NULL"
+    };
+}
+
+/// The word that starts an identification.
+pub const IDENTIFY_CONFIRM: &str = "identify";
+
+/// The calls one step of an identification gives their talkgroup.
+pub const IDENTIFY_CALLS_PER_STEP: i64 = 500;
+
+/// What an identification would do: the calls filed without a talkgroup
+/// whose site gives their system and whose file name gives a talkgroup
+/// number, the talkgroups they belong to and how many of those are new; and
+/// the calls it leaves, which give no system or no number.
+#[derive(Debug, Clone, Serialize)]
+pub struct IdentifyPreview {
+    pub calls: i64,
+    pub talkgroups: i64,
+    pub new_talkgroups: i64,
+    pub left: i64,
+}
+
+pub async fn identify_preview(conn: &mut PgConnection) -> sqlx::Result<IdentifyPreview> {
+    let (calls, talkgroups, new_talkgroups, left): (i64, i64, i64, i64) = sqlx::query_as(concat!(
+        "WITH u AS (SELECT si.system_id, ",
+        named_number!(),
+        " AS number FROM ",
+        unidentified!(),
+        ") SELECT \
+           count(*) FILTER (WHERE system_id IS NOT NULL AND number IS NOT NULL), \
+           count(DISTINCT (system_id, number)) FILTER (WHERE system_id IS NOT NULL AND number IS NOT NULL), \
+           count(DISTINCT (system_id, number)) FILTER (WHERE system_id IS NOT NULL AND number IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM talkgroups t WHERE t.system_id = u.system_id AND t.number = u.number)), \
+           count(*) FILTER (WHERE system_id IS NULL OR number IS NULL) \
+         FROM u"
+    ))
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(IdentifyPreview {
+        calls,
+        talkgroups,
+        new_talkgroups,
+        left,
+    })
+}
+
+/// Adds a job that gives each call filed without a talkgroup the one its
+/// file name names, once [`IDENTIFY_CONFIRM`] is typed. Returns its id and
+/// the number of calls.
+pub async fn start_identify(
+    conn: &mut PgConnection,
+    confirm: &str,
+    started_by: &str,
+) -> Result<(i64, i64), JobError> {
+    if confirm != IDENTIFY_CONFIRM {
+        return Err(JobError::Refused(format!(
+            "type {IDENTIFY_CONFIRM} to confirm"
+        )));
+    }
+    let preview = identify_preview(conn).await?;
+    if preview.calls == 0 {
+        return Err(JobError::Refused(
+            "no call without a talkgroup has a file name that names one".into(),
+        ));
+    }
+    let job = jobs::create(
+        &mut *conn,
+        Kind::Identify,
+        &serde_json::json!({}),
+        Some(preview.calls),
+        started_by,
+    )
+    .await?;
+    Ok((job, preview.calls))
+}
+
+/// An identification's state between steps: giving calls their talkgroup,
+/// then correcting the files of each talkgroup that got calls.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct IdentifyWork {
+    identified: i64,
+    /// The talkgroups that got calls, in the order they got their first.
+    talkgroups: Vec<i32>,
+    /// The talkgroup whose files are being corrected, by its place in
+    /// `talkgroups`; `None` while calls are still given their talkgroup.
+    correcting: Option<usize>,
+    corrected: i64,
+    refused_total: i64,
+    missing_total: i64,
+    #[serde(flatten)]
+    files: FileWork,
+}
+
+impl IdentifyWork {
+    fn summary(&self) -> String {
+        let mut message = format!(
+            "{} calls given their talkgroup ({} talkgroups); {} files corrected, {} refused, {} missing",
+            self.identified,
+            self.talkgroups.len(),
+            self.corrected,
+            self.refused_total,
+            self.missing_total
+        );
+        if let Some(why) = &self.files.last_refusal {
+            message.push_str(&format!("; the last refusal: {why}"));
+        }
+        message
+    }
+}
+
+/// The calls of one step that a talkgroup gets.
+struct Given {
+    talkgroup: i32,
+    number: i64,
+    ids: Vec<i64>,
+    starts: Vec<DateTime<Utc>>,
+}
+
+pub(crate) async fn identify_step(
+    conn: &mut PgConnection,
+    job: &Job,
+    limit: std::time::Duration,
+) -> sqlx::Result<Outcome> {
+    let mut work: IdentifyWork = serde_json::from_value(job.work.clone()).unwrap_or_default();
+    let more = |work: &IdentifyWork, done, total, message| Outcome::More {
+        done,
+        total,
+        message,
+        work: serde_json::to_value(work).expect("plain data"),
+    };
+    if let Some(at) = work.correcting {
+        let Some(&talkgroup) = work.talkgroups.get(at) else {
+            return Ok(Outcome::Done(job.done, work.summary()));
+        };
+        let step =
+            correct_files(conn, talkgroup, &mut work.files, job.done, job.total, limit).await?;
+        return Ok(match step {
+            FileStep::More {
+                done,
+                total,
+                message,
+            } => more(&work, done, total, message),
+            FileStep::Done(done, message) => {
+                // This talkgroup's files are done: the next one starts from
+                // its first call, and the counts add up.
+                work.corrected += work.files.moved;
+                work.refused_total += work.files.refused;
+                work.missing_total += work.files.missing;
+                let last_refusal = work.files.last_refusal.take();
+                work.files = FileWork {
+                    last_refusal,
+                    ..FileWork::default()
+                };
+                work.correcting = Some(at + 1);
+                if at + 1 == work.talkgroups.len() {
+                    Outcome::Done(done, work.summary())
+                } else {
+                    more(&work, done, job.total, message)
+                }
+            }
+            FileStep::Failed(why) => Outcome::Failed(why),
+        });
+    }
+    // A call that gets its talkgroup no longer matches, so each step takes
+    // the next ones.
+    let batch: Vec<(i64, DateTime<Utc>, i16, i32, i64)> = sqlx::query_as(concat!(
+        "SELECT c.id, c.started_at, c.source_id, si.system_id, ",
+        named_number!(),
+        " FROM ",
+        unidentified!(),
+        " AND si.system_id IS NOT NULL AND ",
+        named_number!(),
+        " IS NOT NULL ORDER BY c.started_at, c.id LIMIT $1 FOR UPDATE OF c"
+    ))
+    .bind(IDENTIFY_CALLS_PER_STEP)
+    .fetch_all(&mut *conn)
+    .await?;
+    if batch.is_empty() {
+        // Every call that can be has its talkgroup: their files follow.
+        let mut to_correct = 0;
+        for &id in &work.talkgroups {
+            if let Some(talkgroup) = named(&mut *conn, id).await? {
+                let left: i64 = sqlx::query_scalar(concat!(
+                    "SELECT count(*) FROM calls c JOIN locations l ON l.id = c.location_id \
+                     WHERE c.talkgroup_id = $1 AND l.mode = 'managed' AND ",
+                    to_correct!()
+                ))
+                .bind(id)
+                .bind(talkgroup.folder())
+                .fetch_one(&mut *conn)
+                .await?;
+                to_correct += left;
+            }
+        }
+        if work.talkgroups.is_empty() {
+            return Ok(Outcome::Done(0, work.summary()));
+        }
+        work.correcting = Some(0);
+        let message = format!(
+            "{} calls given their talkgroup; correcting {to_correct} files",
+            work.identified
+        );
+        return Ok(more(&work, 0, Some(to_correct), message));
+    }
+    let mut by_talkgroup: Vec<Given> = Vec::new();
+    let mut known: HashMap<(i32, i64), i32> = HashMap::new();
+    for &(id, started_at, source_id, system_id, number) in &batch {
+        let talkgroup = match known.get(&(system_id, number)) {
+            Some(&talkgroup) => talkgroup,
+            None => {
+                // A talkgroup it knows keeps its name: the placeholder is
+                // never proposed. A new one is added under the placeholder,
+                // which its first real name replaces.
+                let placeholder = Talkgroup {
+                    number,
+                    name: format!("Unidentified {number}"),
+                };
+                let talkgroup =
+                    crate::store::talkgroup_id(&mut *conn, system_id, &placeholder, source_id)
+                        .await?;
+                known.insert((system_id, number), talkgroup);
+                talkgroup
+            }
+        };
+        match by_talkgroup
+            .iter_mut()
+            .find(|group| group.talkgroup == talkgroup)
+        {
+            Some(group) => {
+                group.ids.push(id);
+                group.starts.push(started_at);
+            }
+            None => by_talkgroup.push(Given {
+                talkgroup,
+                number,
+                ids: vec![id],
+                starts: vec![started_at],
+            }),
+        }
+    }
+    for Given {
+        talkgroup,
+        number,
+        ids,
+        starts,
+    } in &by_talkgroup
+    {
+        // The title the recorder gave was the bare number: a call filed
+        // under its talkgroup keeps no title that says only that.
+        let given = sqlx::query(
+            "UPDATE calls SET talkgroup_id = $1, \
+               title = CASE WHEN title = $2 THEN NULL ELSE title END \
+             WHERE talkgroup_id IS NULL AND (id, started_at) IN \
+               (SELECT * FROM unnest($3::bigint[], $4::timestamptz[]))",
+        )
+        .bind(talkgroup)
+        .bind(number.to_string())
+        .bind(ids)
+        .bind(starts)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected() as i64;
+        work.identified += given;
+        if !work.talkgroups.contains(talkgroup) {
+            work.talkgroups.push(*talkgroup);
+        }
+        // Their files are in `Unknown` and carry no name: the talkgroup's
+        // files are not all where its name puts them.
+        mark_uncorrected(conn, *talkgroup, None).await?;
+    }
+    let message = format!("{} calls given their talkgroup", work.identified);
+    Ok(more(
+        &work,
+        work.identified,
+        job.total.map(|total| total.max(work.identified)),
+        message,
+    ))
+}
+
 /// What a purge would do: delete the talkgroup's calls, keeping their files
 /// in the holding folder (setting `purge.holding_path`).
 #[derive(Debug, Clone, Serialize)]
