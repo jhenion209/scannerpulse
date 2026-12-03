@@ -2440,6 +2440,25 @@ async fn talkgroup_id(conn: &mut sqlx::PgConnection, written: &str) -> Result<i3
 }
 
 /// The confirmation given, or the line typed after `question`.
+/// The word a prompt asks for, in bold yellow on a terminal so that it stands
+/// out from the question; plain when the output is not a terminal or
+/// `NO_COLOR` is set.
+fn word_to_type(word: &str) -> String {
+    use std::io::IsTerminal;
+    highlighted(
+        word,
+        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+    )
+}
+
+fn highlighted(word: &str, color: bool) -> String {
+    if color {
+        format!("\u{1b}[1;33m{word}\u{1b}[0m")
+    } else {
+        word.to_string()
+    }
+}
+
 fn typed(given: Option<String>, question: &str) -> std::io::Result<String> {
     if let Some(given) = given {
         return Ok(given);
@@ -2577,7 +2596,10 @@ async fn storage_command(command: StorageCommand) -> CommandResult {
             }
             let confirm = typed(
                 confirm,
-                &format!("there is no undo; type {} to start: ", moves::CONFIRM),
+                &format!(
+                    "there is no undo; type {} to start: ",
+                    word_to_type(moves::CONFIRM)
+                ),
             )?;
             let (job, preview) = moves::start(
                 &mut conn,
@@ -2622,7 +2644,10 @@ async fn storage_command(command: StorageCommand) -> CommandResult {
             }
             let confirm = typed(
                 confirm,
-                &format!("there is no undo; type {before} to start: "),
+                &format!(
+                    "there is no undo; type {} to start: ",
+                    word_to_type(&before.to_string())
+                ),
             )?;
             let (job, preview) = scannerpulse::purges::start(
                 &mut conn,
@@ -2706,7 +2731,7 @@ async fn storage_command(command: StorageCommand) -> CommandResult {
             }
             let confirm = typed(
                 confirm,
-                &format!("type {} to start: ", consolidate::CONFIRM),
+                &format!("type {} to start: ", word_to_type(consolidate::CONFIRM)),
             )?;
             let (job, preview) =
                 consolidate::start(&mut conn, &name, &confirm, &command_line_user()).await?;
@@ -2781,7 +2806,10 @@ async fn data_command(command: Data) -> CommandResult {
             );
             let confirm = typed(
                 confirm,
-                &format!("type {} to start: ", scannerpulse::data::IDENTIFY_CONFIRM),
+                &format!(
+                    "type {} to start: ",
+                    word_to_type(scannerpulse::data::IDENTIFY_CONFIRM)
+                ),
             )?;
             let (job, count) = scannerpulse::data::start_identify(&mut conn, &confirm, &by).await?;
             (job, format!("identify {count} calls"))
@@ -3458,7 +3486,7 @@ mod tests {
     use super::{
         Admin, Asr, Change, Command, Data, DbCommand, DbMove, Favorites, Jobs, Joined, NodeCommand,
         RecorderCommand, Settings, StorageCommand, WENT_AHEAD, Waiting, answered_yes, as_typed,
-        changes_something, parse, recorders, records, run_to_end, talkgroup_list,
+        changes_something, highlighted, parse, recorders, records, run_to_end, talkgroup_list,
     };
     use scannerpulse::roles::Role;
     use std::path::PathBuf;
@@ -4127,6 +4155,15 @@ mod tests {
         let push = parse(&["backups", "push", "dump"]).unwrap();
         assert!(!records(&push, false));
         assert!(records(&push, true));
+    }
+
+    #[test]
+    fn the_word_to_type_stands_out_only_in_color() {
+        assert_eq!(highlighted("identify", false), "identify");
+        assert_eq!(
+            highlighted("identify", true),
+            "\u{1b}[1;33midentify\u{1b}[0m"
+        );
     }
 
     #[test]
