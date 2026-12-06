@@ -66,6 +66,8 @@ fn frame_ms(format: Format, index: usize) -> u64 {
 
 /// Writes `tracks` as a Matroska file, track numbers from 1 in the given order.
 pub fn write(tracks: &[MkaTrack]) -> Vec<u8> {
+    // A block names its track with a vint of at most 2 bytes.
+    assert!(tracks.len() <= 16382, "too many tracks");
     let split: Vec<Vec<&[u8]>> = tracks
         .iter()
         .map(|t| frames(t.audio).map(|(_, f)| f).unwrap_or_default())
@@ -108,10 +110,10 @@ pub fn write(tracks: &[MkaTrack]) -> Vec<u8> {
     }
     segment.extend(element(0x1654AE6B, &entries));
 
-    let mut blocks: Vec<(u64, u8, &[u8])> = Vec::new();
+    let mut blocks: Vec<(u64, u64, &[u8])> = Vec::new();
     for (i, (t, f)) in tracks.iter().zip(&split).enumerate() {
         for (n, frame) in f.iter().enumerate() {
-            blocks.push((frame_ms(t.format, n), i as u8 + 1, frame));
+            blocks.push((frame_ms(t.format, n), i as u64 + 1, frame));
         }
     }
     blocks.sort_by_key(|b| (b.0, b.1));
@@ -119,7 +121,7 @@ pub fn write(tracks: &[MkaTrack]) -> Vec<u8> {
         let start = group[0].0 / CLUSTER_MS * CLUSTER_MS;
         let mut cluster = uint(0xE7, start);
         for (ms, track, frame) in group {
-            let mut body = vec![0x80 | track];
+            let mut body = size_bytes(*track, if *track < 127 { 1 } else { 2 });
             body.extend(((ms - start) as i16).to_be_bytes());
             body.push(0x80);
             body.extend(*frame);
@@ -256,5 +258,31 @@ mod tests {
         let file = two(&a);
         let els = elements(&file);
         assert_eq!(ids(&els, 0x4489), vec![10800f64.to_be_bytes().to_vec()]);
+    }
+
+    #[test]
+    fn track_127_is_numbered_in_its_block() {
+        let a = audio(1);
+        let tracks: Vec<_> = (0..127)
+            .map(|i| MkaTrack {
+                name: i.to_string(),
+                format: DEFAULT_FORMAT,
+                audio: &a,
+            })
+            .collect();
+        let file = write(&tracks);
+        let els = elements(&file);
+        let numbers: Vec<u64> = ids(&els, 0xA3)
+            .iter()
+            .map(|b| {
+                if b[0] & 0x80 != 0 {
+                    u64::from(b[0] & 0x7F)
+                } else {
+                    (u64::from(b[0] & 0x3F) << 8) | u64::from(b[1])
+                }
+            })
+            .collect();
+        assert_eq!(numbers, (1..=127).collect::<Vec<u64>>());
+        assert_eq!(ids(&els, 0xD7).last().unwrap(), &vec![127]);
     }
 }
