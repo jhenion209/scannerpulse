@@ -47,6 +47,82 @@ pub fn audio(data: &[u8]) -> Option<&[u8]> {
     walk(data).map(|walked| &data[walked.start..walked.end])
 }
 
+/// The shape of an audio frame: its header with the protection bit set (no
+/// CRC) and the padding, private, copyright and original bits cleared. Frames
+/// of one format splice into one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    /// The normalized header.
+    pub header: [u8; 4],
+}
+
+/// MPEG-2, Layer III, no CRC, 16 kbps, 16 kHz, mono: 72 bytes, 576 samples,
+/// 36,000 microseconds.
+pub const DEFAULT_FORMAT: Format = Format {
+    header: [0xFF, 0xF3, 0x28, 0xC0],
+};
+
+impl Format {
+    fn parsed(&self) -> Header {
+        header(&self.header).expect("a Format holds a valid header")
+    }
+
+    /// The playing time of one frame, in microseconds.
+    pub fn frame_micros(&self) -> u64 {
+        let h = self.parsed();
+        u64::from(h.samples) * 1_000_000 / u64::from(h.sample_rate)
+    }
+
+    /// The length of one frame, in bytes, without padding.
+    pub fn frame_len(&self) -> usize {
+        self.parsed().len
+    }
+
+    /// The samples in one frame.
+    pub fn samples(&self) -> u32 {
+        self.parsed().samples
+    }
+
+    /// The sample rate, in hertz.
+    pub fn sample_rate(&self) -> u32 {
+        self.parsed().sample_rate
+    }
+
+    /// Whether the frame is single-channel.
+    pub fn mono(&self) -> bool {
+        self.parsed().mono
+    }
+}
+
+/// The audio frames of `data`, as [`audio`] yields them, and their format;
+/// `None` when there is no frame or a frame's format differs from the first's.
+pub fn frames(data: &[u8]) -> Option<(Format, Vec<&[u8]>)> {
+    let walked = walk(data)?;
+    let mut format = None;
+    let mut out = Vec::new();
+    let mut pos = walked.start;
+    while pos < walked.end {
+        let h = header(&data[pos..])?;
+        let [b0, b1, b2, b3]: [u8; 4] = data[pos..pos + 4].try_into().ok()?;
+        let this = Format {
+            header: [b0, b1 | 1, b2 & 0xFC, b3 & !0x0C],
+        };
+        if *format.get_or_insert(this) != this {
+            return None;
+        }
+        out.push(&data[pos..pos + h.len]);
+        pos += h.len;
+    }
+    Some((format?, out))
+}
+
+/// One frame of `format` that plays silence: the header, then zeros.
+pub fn silent_frame(format: Format) -> Vec<u8> {
+    let mut frame = vec![0; format.frame_len()];
+    frame[..4].copy_from_slice(&format.header);
+    frame
+}
+
 struct Walked {
     start: usize,
     end: usize,
@@ -189,4 +265,43 @@ fn is_info_frame(frame: &[u8], header: &Header) -> bool {
     let at = 4 + if header.crc { 2 } else { 0 } + side_info;
     let word = |at: usize| frame.get(at..at + 4);
     matches!(word(at), Some(b"Xing") | Some(b"Info")) || word(36) == Some(b"VBRI")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_format_is_72_bytes_of_36_ms() {
+        assert_eq!(DEFAULT_FORMAT.frame_len(), 72);
+        assert_eq!(DEFAULT_FORMAT.frame_micros(), 36_000);
+        assert!(DEFAULT_FORMAT.mono());
+    }
+
+    #[test]
+    fn frames_split_a_stream_and_name_its_format() {
+        let one = silent_frame(DEFAULT_FORMAT);
+        let data = [one.clone(), one.clone(), one.clone()].concat();
+        let (format, frames) = frames(&data).unwrap();
+        assert_eq!(format, DEFAULT_FORMAT);
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|f| *f == &one[..]));
+        assert_eq!(stream(&data).unwrap().frames, 3);
+    }
+
+    #[test]
+    fn a_stream_that_changes_format_has_no_frames() {
+        let mut other = silent_frame(DEFAULT_FORMAT);
+        other[2] = 0x48; // 32 kbps: 144 bytes
+        other.resize(144, 0);
+        let data = [silent_frame(DEFAULT_FORMAT), other].concat();
+        assert_eq!(frames(&data), None);
+    }
+
+    #[test]
+    fn copyright_and_original_bits_do_not_change_the_format() {
+        let mut a = silent_frame(DEFAULT_FORMAT);
+        a[3] |= 0x0C;
+        assert_eq!(frames(&a).unwrap().0, DEFAULT_FORMAT);
+    }
 }
