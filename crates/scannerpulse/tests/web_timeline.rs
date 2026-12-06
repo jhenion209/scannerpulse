@@ -117,11 +117,10 @@ async fn separate_files_per_talkgroup_per_hour(pool: PgPool) {
     assert_eq!(headers["x-export-missing"], "0");
     assert_eq!(headers["x-export-skipped"], "0");
     assert_eq!(headers["x-export-overlaps"], "0");
+    let disposition = headers["content-disposition"].to_str().unwrap();
     assert!(
-        headers["content-disposition"]
-            .to_str()
-            .unwrap()
-            .contains(".zip")
+        disposition.contains("TG-127-SYSA,9-SYSA.zip"),
+        "{disposition}"
     );
     let files = entries(&body);
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
@@ -159,6 +158,12 @@ async fn combined_is_one_mka_per_hour(pool: PgPool) {
     );
     for (_, data) in &files {
         assert_eq!(data[..4], [0x1A, 0x45, 0xDF, 0xA3]);
+        // Each track is named "system number name" (EBML Name, id 0x536E).
+        for want in ["SYSA 127 Dispatch", "SYSA 9 Fire"] {
+            let mut needle = vec![0x53, 0x6E, 0x80 | want.len() as u8];
+            needle.extend_from_slice(want.as_bytes());
+            assert!(data.windows(needle.len()).any(|w| w == needle), "{want}");
+        }
     }
 }
 

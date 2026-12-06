@@ -3,9 +3,30 @@
 /// An uncompressed zip of the parts, in the given order: local headers, the
 /// data, the central directory and its end record. Names are UTF-8.
 pub fn stored(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
+    let mut zip = Stored::new();
     for (name, data) in parts {
+        zip.add(name, data)?;
+    }
+    zip.finish()
+}
+
+/// An incremental stored zip: each part is added as soon as it exists, so the
+/// caller need not hold every part at once.
+#[derive(Default)]
+pub struct Stored {
+    out: Vec<u8>,
+    central: Vec<u8>,
+    count: usize,
+}
+
+impl Stored {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends one part: its local header, its data and its directory entry.
+    pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        let (out, central) = (&mut self.out, &mut self.central);
         let crc = crc32fast::hash(data);
         let offset = u32_of(out.len())?;
         let size = u32_of(data.len())?;
@@ -39,18 +60,26 @@ pub fn stored(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         central.extend_from_slice(&0u32.to_le_bytes()); // external attributes
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name);
+        self.count += 1;
+        Ok(())
     }
-    let directory_at = u32_of(out.len())?;
-    let directory_len = u32_of(central.len())?;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&[0u8; 4]); // disk numbers
-    out.extend_from_slice(&(parts.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(parts.len() as u16).to_le_bytes());
-    out.extend_from_slice(&directory_len.to_le_bytes());
-    out.extend_from_slice(&directory_at.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
+
+    /// Appends the central directory and the end record.
+    pub fn finish(mut self) -> Result<Vec<u8>, String> {
+        let directory_at = u32_of(self.out.len())?;
+        let directory_len = u32_of(self.central.len())?;
+        self.out.extend_from_slice(&self.central);
+        self.out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        self.out.extend_from_slice(&[0u8; 4]); // disk numbers
+        self.out
+            .extend_from_slice(&(self.count as u16).to_le_bytes());
+        self.out
+            .extend_from_slice(&(self.count as u16).to_le_bytes());
+        self.out.extend_from_slice(&directory_len.to_le_bytes());
+        self.out.extend_from_slice(&directory_at.to_le_bytes());
+        self.out.extend_from_slice(&0u16.to_le_bytes());
+        Ok(self.out)
+    }
 }
 
 /// A zip's 32-bit size or offset; a larger file cannot be stored.
@@ -78,7 +107,7 @@ pub(crate) fn unzip(data: &[u8]) -> Vec<(String, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{stored, unzip};
+    use super::{Stored, stored, unzip};
 
     #[test]
     fn binary_entries_read_back_whole() {
@@ -95,6 +124,19 @@ mod tests {
                 ("b.mka".to_string(), vec![1, 2, 3])
             ]
         );
+    }
+
+    #[test]
+    fn the_incremental_writer_matches_stored() {
+        let parts = vec![
+            ("a.txt".to_string(), b"x".to_vec()),
+            ("b.bin".to_string(), vec![0, 1, 2]),
+        ];
+        let mut zip = Stored::new();
+        for (name, data) in &parts {
+            zip.add(name, data).unwrap();
+        }
+        assert_eq!(zip.finish().unwrap(), stored(&parts).unwrap());
     }
 
     fn u16_at(data: &[u8], at: usize) -> u16 {

@@ -98,6 +98,7 @@ export function timelineBody(list: URLSearchParams, mode: 'separate' | 'combined
 export function timelineReady(list: URLSearchParams): string | null {
   if (!timelineGroups(list)) return 'Choose a talkgroup';
   if (!list.get('from') || !list.get('until')) return 'Set a from and an until time';
+  if (list.get('q')?.trim()) return 'Clear the search text';
   return null;
 }
 

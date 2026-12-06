@@ -172,14 +172,8 @@ pub async fn export(
         );
     }
     let zone = time_zone(&state).await?;
-    let mut named: Vec<Named> = groups
-        .iter()
-        .zip(&placed)
-        .filter_map(|(g, p)| p.first().map(|c| Named(g, c.started_at)))
-        .collect();
-    if named.is_empty() {
-        named = groups.iter().map(|g| Named(g, from)).collect();
-    }
+    // Every requested talkgroup, with or without calls, names the zip.
+    let named: Vec<Named> = groups.iter().map(|g| Named(g, from)).collect();
     let zip_name = export_name(&named, Some(from), Some(until), zone, "zip");
     let one_system = groups.iter().all(|g| g.system == groups[0].system);
     let system = if one_system {
@@ -191,7 +185,7 @@ pub async fn export(
     let (zip, counts) = tokio::task::spawn_blocking(move || {
         // The job keeps the permit: it runs on when the client goes away.
         let _permit = permit;
-        let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut zip = zipfile::Stored::new();
         let mut counts = [0usize; 3];
         let mut tracks = Vec::new();
         for (group, calls) in groups.iter().zip(&placed) {
@@ -222,28 +216,36 @@ pub async fn export(
                         group.number,
                         safe(&group.name)
                     );
-                    parts.push((name, audio));
+                    zip.add(&name, &audio)?;
                 }
             }
         }
         if combined {
             for (i, hour) in hours.iter().enumerate() {
+                // Take the hour out of every track so its audio is freed once written.
+                let audio: Vec<Vec<u8>> = tracks
+                    .iter_mut()
+                    .map(|t| std::mem::take(&mut t.hours[i]))
+                    .collect();
                 let mka_tracks: Vec<MkaTrack> = groups
                     .iter()
                     .zip(&tracks)
-                    .map(|(g, t)| MkaTrack {
-                        name: g.name.clone(),
+                    .zip(&audio)
+                    .map(|((g, t), a)| MkaTrack {
+                        name: format!("{} {} {}", g.system, g.number, g.name)
+                            .trim_end()
+                            .to_string(),
                         format: t.format,
-                        audio: &t.hours[i],
+                        audio: a,
                     })
                     .collect();
-                parts.push((
-                    format!("{}_{system}_combined.mka", hour_stem(hour, zone)),
-                    mka::write(&mka_tracks),
-                ));
+                let name = format!("{}_{system}_combined.mka", hour_stem(hour, zone));
+                let mka = mka::write(&mka_tracks);
+                drop(mka_tracks);
+                zip.add(&name, &mka)?;
             }
         }
-        zipfile::stored(&parts).map(|zip| (zip, counts))
+        zip.finish().map(|zip| (zip, counts))
     })
     .await
     .map_err(|error| ApiError::Internal(format!("the timeline export failed: {error}")))?

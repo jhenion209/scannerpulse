@@ -54,6 +54,8 @@ describe('the hourly timeline export', () => {
     expect(timelineReady(new URLSearchParams('from=a&until=b'))).toBe('Choose a talkgroup');
     expect(timelineReady(new URLSearchParams('talkgroups=1&from=a'))).toBe('Set a from and an until time');
     expect(timelineReady(new URLSearchParams('talkgroups=1&until=b'))).toBe('Set a from and an until time');
+    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a&until=b&q=fire'))).toBe('Clear the search text');
+    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a&until=b&q=%20'))).toBeNull();
     expect(timelineReady(new URLSearchParams('talkgroups=1,2&from=a&until=b'))).toBeNull();
   });
 
