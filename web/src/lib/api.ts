@@ -137,6 +137,31 @@ export async function fetchExcel(query: URLSearchParams): Promise<Download> {
   };
 }
 
+/** The hourly timeline of the filter's talkgroups: a zip of one audio file per hour, as the body's mode says. */
+export async function fetchTimeline(body: Record<string, unknown>): Promise<Download> {
+  const response = await fetch('/api/export/timeline', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await apiError(response);
+  const count = (name: string) => Number(response.headers.get(name) ?? 0);
+  const calls = (n: number) => `${n} ${n === 1 ? 'call' : 'calls'}`;
+  const missing = count('x-export-missing');
+  const skipped = count('x-export-skipped');
+  const overlaps = count('x-export-overlaps');
+  const notes = [
+    missing && `${calls(missing)} could not be read`,
+    skipped && `${calls(skipped)} in another audio format ${skipped === 1 ? 'was' : 'were'} left out`,
+    overlaps && `${calls(overlaps)} started before the one before them ended; its tail was cut`,
+  ].filter(Boolean);
+  return {
+    blob: await response.blob(),
+    name: nameFromHeader(response.headers.get('content-disposition'), 'ScannerPulse-timeline.zip'),
+    note: notes.length ? `${notes.join('; ')}.` : null,
+  };
+}
+
 /** The calls' audio joined into one file: every match of the filter, or the ids given. */
 export async function fetchAudio(body: Record<string, unknown>): Promise<Download> {
   const response = await fetch('/api/export/audio', {

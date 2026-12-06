@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiError, saveTranscript } from './api';
+import { apiError, fetchTimeline, saveTranscript } from './api';
+import { timelineBody, timelineReady } from './exporting';
 
 describe('the error an answer carries', () => {
   it('speaks in the server\'s words: the detail, else the error', async () => {
@@ -43,5 +44,36 @@ describe('a saved text', () => {
     vi.stubGlobal('fetch', fetched);
     await saveTranscript(3, 'x');
     expect((fetched.mock.calls[1][1]?.headers as Record<string, string>)['x-csrf-token']).toBeUndefined();
+  });
+});
+
+describe('the hourly timeline export', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is ready only with a talkgroup and a from and an until time', () => {
+    expect(timelineReady(new URLSearchParams('from=a&until=b'))).toBe('Choose a talkgroup');
+    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a'))).toBe('Set a from and an until time');
+    expect(timelineReady(new URLSearchParams('talkgroups=1&until=b'))).toBe('Set a from and an until time');
+    expect(timelineReady(new URLSearchParams('talkgroups=1,2&from=a&until=b'))).toBeNull();
+  });
+
+  it("asks with the list's filter and the mode, without its page", () => {
+    const body = timelineBody(new URLSearchParams('talkgroups=1&from=a&until=b&size=50'), 'combined');
+    expect(body).toEqual({ talkgroups: '1', from: 'a', until: 'b', mode: 'combined' });
+  });
+
+  it('names what was left out in its note', async () => {
+    const headers = { 'x-export-missing': '2', 'x-export-skipped': '1', 'x-export-overlaps': '3' };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('zip', { status: 200, headers })));
+    const file = await fetchTimeline({ mode: 'separate' });
+    expect(file.name).toBe('ScannerPulse-timeline.zip');
+    expect(file.note).toContain('2 calls could not be read');
+    expect(file.note).toContain('1 call in another audio format was left out');
+    expect(file.note).toContain('3 calls started before the one before them ended; its tail was cut');
+  });
+
+  it('has no note when nothing was left out', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('zip', { status: 200 })));
+    expect((await fetchTimeline({ mode: 'separate' })).note).toBeNull();
   });
 });

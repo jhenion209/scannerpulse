@@ -101,3 +101,51 @@ for (const how of ['chosen', 'the device\'s']) {
     for (const [part, ratio] of Object.entries(found.ratios)) expect(ratio, part).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+// The hourly timeline item. Ids 1 to 3 are the seeded talkgroups; the
+// server's answer is faked, the request is what is checked.
+const RANGE = 'from=2000-01-01T00:00&to=2100-01-01T00:00';
+const MKA_WARNING = 'Audacity opens .mka files only with its FFmpeg library installed, and asks which tracks to import.';
+
+test('with one talkgroup and a range, the timeline item downloads at once as separate files', async ({ page }) => {
+  const bodies: Record<string, unknown>[] = [];
+  await page.route('**/api/export/timeline', (route) => {
+    bodies.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, contentType: 'application/zip', body: 'zip' });
+  });
+  await page.goto(`/?talkgroups=1&${RANGE}`);
+  await expect(rows(page).first()).toBeVisible();
+  await exportMenu(page).locator('summary').click();
+  await expect(item(page, /^Hourly timeline/)).toBeEnabled();
+  await item(page, /^Hourly timeline/).click();
+  await expect.poll(() => bodies.length).toBe(1);
+  expect(bodies[0].mode).toBe('separate');
+  expect(bodies[0].talkgroups).toBe('1');
+});
+
+test('with several talkgroups, the timeline item offers its two modes and warns about .mka', async ({ page }) => {
+  const bodies: Record<string, unknown>[] = [];
+  await page.route('**/api/export/timeline', (route) => {
+    bodies.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, contentType: 'application/zip', body: 'zip' });
+  });
+  await page.goto(`/?talkgroups=1,2&${RANGE}`);
+  await expect(rows(page).first()).toBeVisible();
+  await exportMenu(page).locator('summary').click();
+  await item(page, /^Hourly timeline/).click();
+  expect(bodies).toEqual([]);
+  await expect(item(page, /^Separate files per talkgroup/)).toBeVisible();
+  await expect(item(page, /^Combined, one track per talkgroup \(\.mka\)/)).toBeVisible();
+  await expect(exportMenu(page).getByText(MKA_WARNING)).toBeVisible();
+  await item(page, /^Combined/).click();
+  await expect.poll(() => bodies.length).toBe(1);
+  expect(bodies[0].mode).toBe('combined');
+});
+
+test('without an until time, the timeline item is off and says why', async ({ page }) => {
+  await page.goto('/?talkgroups=1&from=2000-01-01T00:00');
+  await expect(rows(page).first()).toBeVisible();
+  await exportMenu(page).locator('summary').click();
+  await expect(item(page, /^Hourly timeline/)).toBeDisabled();
+  await expect(exportMenu(page).getByText('Set a from and an until time')).toBeVisible();
+});
