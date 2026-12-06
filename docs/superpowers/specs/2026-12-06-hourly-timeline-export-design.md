@@ -150,11 +150,14 @@ the tracks of a combined file) line up.
 5. Every call starts at its own position; the clock is never moved. When a
    call starts before the previous call has ended, the previous call's
    remaining frames are dropped and the call is counted as overlapping
-   (`X-Export-Overlaps`). Start times have whole-second precision, so this
-   happens often in busy exchanges and usually costs under a second of the
-   earlier call's tail. (Builder's call, stated to the owner, who did not
-   object; the alternatives were a shift capped at 1 s or an unlimited
-   shift, which drifts.)
+   (`X-Export-Overlaps`). The owner's rule: the time the transmission
+   started wins. Talkgroups cannot carry two transmissions at once, so an
+   overlap is a recorder artifact: in the lab archive (7 days to
+   2026-10-25, 185,710 calls) 17% of calls start before the previous call's
+   recorded end, a third of them by over 3 s, all on one site and source,
+   with different radios; the earlier file most likely runs past its
+   transmission (hang time or trailing audio, not yet listened to). Whole-
+   second start times add sub-second overlaps on top.
 6. A call that began before `from` keeps only the frames from `from` on; a
    call running past `until` is cut at `until`.
 7. The timeline is cut at each top of the hour (site zone) into files; a
