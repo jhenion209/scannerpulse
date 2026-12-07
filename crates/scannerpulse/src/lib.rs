@@ -40,6 +40,7 @@ pub mod reader;
 pub mod recorders;
 pub mod reports;
 pub mod retag;
+pub mod retime;
 pub mod roles;
 pub mod search;
 pub mod servers;

@@ -18,7 +18,7 @@ pub const MAX_NAME: usize = 40;
 
 /// The source `s` is a recorder, not an older archive imported where it is,
 /// whose source only names its calls' origin.
-const NOT_IMPORT: &str = "NOT EXISTS (SELECT 1 FROM imports i WHERE i.source_id = s.id)";
+pub(crate) const NOT_IMPORT: &str = "NOT EXISTS (SELECT 1 FROM imports i WHERE i.source_id = s.id)";
 
 /// How a recorder's files are taken in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
