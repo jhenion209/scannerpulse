@@ -5,7 +5,6 @@
     summary,
     label,
     class: className = '',
-    onchange,
     children,
   }: {
     /** The button's text. */
@@ -13,8 +12,6 @@
     /** The button's and the menu's accessible name, when the text is not enough. */
     label?: string;
     class?: string;
-    /** Called with the menu's state whenever it opens or closes. */
-    onchange?: (open: boolean) => void;
     /** The menu's content; it is given the function that closes the menu. */
     children: Snippet<[() => void]>;
   } = $props();
@@ -81,7 +78,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<details class="dropdown {className}" bind:this={root} ontoggle={() => { open = root.open; place(); onchange?.(open); }} onkeydown={key} onfocusout={left}>
+<details class="dropdown {className}" bind:this={root} ontoggle={() => { open = root.open; place(); }} onkeydown={key} onfocusout={left}>
   <summary bind:this={button} aria-label={label}>{summary}</summary>
   <div class="menu" bind:this={menu} role="group" aria-label={label ?? summary}>
     {@render children(choose)}

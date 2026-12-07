@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fetchTimeline, saveTranscript } from './api';
-import { timelineBody, timelineReady } from './exporting';
+import { timelineReady } from './exporting';
 
 describe('the error an answer carries', () => {
   it('speaks in the server\'s words: the detail, else the error', async () => {
@@ -59,15 +59,10 @@ describe('the hourly timeline export', () => {
     expect(timelineReady(new URLSearchParams('talkgroups=1,2&from=a&until=b'))).toBeNull();
   });
 
-  it("asks with the list's filter and the mode, without its page", () => {
-    const body = timelineBody(new URLSearchParams('talkgroups=1&from=a&until=b&size=50'), 'combined');
-    expect(body).toEqual({ talkgroups: '1', from: 'a', until: 'b', mode: 'combined' });
-  });
-
   it('names what was left out in its note', async () => {
     const headers = { 'x-export-missing': '2', 'x-export-skipped': '1', 'x-export-overlaps': '3' };
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('zip', { status: 200, headers })));
-    const file = await fetchTimeline({ mode: 'separate' });
+    const file = await fetchTimeline({});
     expect(file.name).toBe('ScannerPulse-timeline.zip');
     expect(file.note).toContain('2 calls could not be read');
     expect(file.note).toContain('1 call in another audio format was left out');
@@ -76,6 +71,6 @@ describe('the hourly timeline export', () => {
 
   it('has no note when nothing was left out', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('zip', { status: 200 })));
-    expect((await fetchTimeline({ mode: 'separate' })).note).toBeNull();
+    expect((await fetchTimeline({})).note).toBeNull();
   });
 });

@@ -727,7 +727,7 @@ already set in the environment wins. So far:
     joined into one mp3 of at most 256 MiB of audio; `/api/export/xlsx`: a search's matches, newest
     first, at most 100,000 rows, as an Excel file, each row with a link to its
     `/audio/<id>` on the address the request reached; two exports at a time;
-  - `POST /api/export/timeline`: one or more talkgroups between `from` and `until` (at most 24 talkgroup-hours) as a zip of clock-hour files, each call at its start time with silence between; `mode` `separate` (an mp3 per talkgroup per hour) or `combined` (an .mka per hour, a track per talkgroup); experimental;
+  - `POST /api/export/timeline`: one or more talkgroups between `from` and `until` (at most 24 talkgroup-hours) as a zip of clock-hour files, each call at its start time with silence between, an mp3 per talkgroup per hour; experimental;
   - `/api/live`: a websocket of new calls and transcripts (`talkgroups`, and
     `since`, the last call a reconnecting page saw);
   - `POST /api/auth/login` (`login`, `password`) signs an admin in: the

@@ -20,6 +20,8 @@ the right clock times.
 
 ## Goals
 
+> **2026-12-06, after the lab trial:** the combined (`.mka`) mode was dropped. The owner tried several tracks on one Audacity canvas and found no export format that shows them as wanted; separate files are sufficient. The sections on Matroska below are kept as history.
+
 - One or more talkgroups, a `from` and an `until`: a zip of hour files, one
   per clock hour of the range, in the site's time zone.
 - With several talkgroups, two modes (the owner's request):

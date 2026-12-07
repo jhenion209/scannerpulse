@@ -139,35 +139,6 @@ async fn separate_files_per_talkgroup_per_hour(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn combined_is_one_mka_per_hour(pool: PgPool) {
-    let (root, dispatch, fire) = seeded(&pool).await;
-    call_with_file(&pool, &root, dispatch, at(12, 10), Some(5)).await;
-    call_with_file(&pool, &root, dispatch, at(13, 20), Some(5)).await;
-    let mut json = ask(dispatch, fire);
-    json["mode"] = "combined".into();
-    let (status, _, body) = send(&pool, post(json)).await;
-    assert_eq!(status, StatusCode::OK);
-    let files = entries(&body);
-    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "20310301_120000_130000_SYSA_combined.mka",
-            "20310301_130000_140000_SYSA_combined.mka",
-        ]
-    );
-    for (_, data) in &files {
-        assert_eq!(data[..4], [0x1A, 0x45, 0xDF, 0xA3]);
-        // Each track is named "system number name" (EBML Name, id 0x536E).
-        for want in ["SYSA 127 Dispatch", "SYSA 9 Fire"] {
-            let mut needle = vec![0x53, 0x6E, 0x80 | want.len() as u8];
-            needle.extend_from_slice(want.as_bytes());
-            assert!(data.windows(needle.len()).any(|w| w == needle), "{want}");
-        }
-    }
-}
-
-#[sqlx::test(migrations = "./migrations")]
 async fn a_missing_file_leaves_silence_and_is_counted(pool: PgPool) {
     let (root, dispatch, _) = seeded(&pool).await;
     call_with_file(&pool, &root, dispatch, at(12, 0), None).await;
@@ -212,15 +183,6 @@ async fn limits_are_refused(pool: PgPool) {
                 "until": "2031-03-02T01:00:00Z",
             }),
             StatusCode::PAYLOAD_TOO_LARGE,
-        ),
-        (
-            serde_json::json!({
-                "talkgroups": dispatch.to_string(),
-                "from": from,
-                "until": "2031-03-01T13:00:00Z",
-                "mode": "x",
-            }),
-            StatusCode::BAD_REQUEST,
         ),
         (
             serde_json::json!({

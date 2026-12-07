@@ -3,7 +3,7 @@
   import { fetchAudio, fetchExcel, fetchTimeline, type Call } from './api';
   import type { ColumnId } from './columns';
   import Dropdown from './Dropdown.svelte';
-  import { audioBody, csvText, exportName, exportQuery, pageTable, saveFile, timelineBody, timelineGroups, timelineReady } from './exporting';
+  import { audioBody, csvText, exportName, exportQuery, pageTable, saveFile, timelineReady } from './exporting';
   import { tell } from './notice.svelte';
 
   let { calls, selecting, chosen, columns, zone, params, printChosen = $bindable(false) }: {
@@ -93,16 +93,12 @@
     }
   }
 
-  // The hourly timeline needs talkgroups and a range. With several, the
-  // item gives way to the choice of mode (one file per talkgroup, or one
-  // track each in a single .mka).
-  let choosing = $state(false);
-
-  async function timeline(mode: 'separate' | 'combined') {
+  // The hourly timeline needs talkgroups and a range: one mp3 per talkgroup per hour.
+  async function timeline() {
     busy = true;
     tell('Making the hourly timeline…');
     try {
-      const file = await fetchTimeline(timelineBody(params(), mode));
+      const file = await fetchTimeline(audioBody(params()));
       saveFile(file.blob, file.name);
       tell(file.note ?? `Saved ${file.name}.`);
     } catch (error) {
@@ -113,7 +109,7 @@
   }
 </script>
 
-<Dropdown summary="Export" class="export" onchange={() => (choosing = false)}>
+<Dropdown summary="Export" class="export">
   {#snippet children(close)}
     <button type="button" disabled={busy} onclick={() => { close(); excel(); }}>Excel — every match</button>
     <button type="button" disabled={nothing} onclick={() => { close(); csv(); }}>CSV — {scope}</button>
@@ -122,20 +118,9 @@
     <button type="button" disabled={busy || nothing} onclick={() => { close(); audio(); }}>
       Call audio — {selecting ? `${chosenCount} selected` : 'every match'}
     </button>
-    {#if choosing}
-      <button type="button" disabled={busy} onclick={() => { close(); timeline('separate'); }}>Separate files per talkgroup</button>
-      <button type="button" disabled={busy} onclick={() => { close(); timeline('combined'); }}>Combined, one track per talkgroup (.mka)</button>
-      <p class="hint">Audacity opens .mka files only with its FFmpeg library installed, and asks which tracks to import.</p>
-    {:else}
-      {@const unready = timelineReady(params())}
-      <button type="button" disabled={busy || unready !== null} onclick={(event) => {
-        // This button leaves the page when the choice replaces it; the menu's click-away
-        // check would then find it outside the menu and close the menu.
-        if (timelineGroups(params()) > 1) { event.stopPropagation(); choosing = true; }
-        else { close(); timeline('separate'); }
-      }}>Hourly timeline (zip)</button>
-      {#if unready}<p class="hint">{unready}</p>{/if}
-    {/if}
+    {@const unready = timelineReady(params())}
+    <button type="button" disabled={busy || unready !== null} onclick={() => { close(); timeline(); }}>Hourly timeline (zip)</button>
+    {#if unready}<p class="hint">{unready}</p>{/if}
     <p class="hint">PDF opens the print dialog: choose “Save as PDF”.</p>
   {/snippet}
 </Dropdown>

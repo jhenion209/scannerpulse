@@ -10,12 +10,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
-use serde::Deserialize;
 
 use super::audio::{ExportPart, attachment, export_name, time_zone};
 use super::calls::ListParams;
 use super::{ApiError, AppState};
-use crate::mka::{self, MkaTrack};
 use crate::timeline::{self, Call, Hour};
 use crate::zipfile;
 
@@ -23,17 +21,6 @@ use crate::zipfile;
 const MAX_TALKGROUP_HOURS: usize = 24;
 /// How long before `from` a call may start and still reach into the range.
 const LOOKBACK_MINUTES: i64 = 10;
-
-/// What a timeline covers: the filter's talkgroups and range, and how the
-/// files are split.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct TimelineAsk {
-    #[serde(flatten)]
-    pub filter: ListParams,
-    /// `separate` (the default) or `combined`.
-    pub mode: Option<String>,
-}
 
 #[derive(Debug, sqlx::FromRow)]
 struct Group {
@@ -100,7 +87,7 @@ fn hour_stem(hour: &Hour, zone: Tz) -> String {
 /// `X-Export-Overlaps` sum what [`timeline::Track`] counts.
 pub async fn export(
     State(state): State<AppState>,
-    Json(ask): Json<TimelineAsk>,
+    Json(params): Json<ListParams>,
 ) -> Result<Response, ApiError> {
     let permit = state.exports.clone().try_acquire_owned().map_err(|_| {
         ApiError::Limit(
@@ -108,12 +95,7 @@ pub async fn export(
             "two exports are running; try again shortly".into(),
         )
     })?;
-    let combined = match ask.mode.as_deref() {
-        None | Some("separate") => false,
-        Some("combined") => true,
-        Some(_) => return Err(ApiError::BadRequest("mode is separate or combined".into())),
-    };
-    let filter = super::calls::filter(&ask.filter)?;
+    let filter = super::calls::filter(&params)?;
     let mut ids: Vec<i32> = Vec::new();
     for id in &filter.talkgroups {
         if !ids.contains(id) {
@@ -175,19 +157,12 @@ pub async fn export(
     // Every requested talkgroup, with or without calls, names the zip.
     let named: Vec<Named> = groups.iter().map(|g| Named(g, from)).collect();
     let zip_name = export_name(&named, Some(from), Some(until), zone, "zip");
-    let one_system = groups.iter().all(|g| g.system == groups[0].system);
-    let system = if one_system {
-        safe(&groups[0].system)
-    } else {
-        "multi".to_string()
-    };
     let hours = timeline::hours(from, until, zone);
     let (zip, counts) = tokio::task::spawn_blocking(move || {
         // The job keeps the permit: it runs on when the client goes away.
         let _permit = permit;
         let mut zip = zipfile::Stored::new();
         let mut counts = [0usize; 3];
-        let mut tracks = Vec::new();
         for (group, calls) in groups.iter().zip(&placed) {
             let files: Vec<Option<Vec<u8>>> = calls
                 .iter()
@@ -205,44 +180,15 @@ pub async fn export(
             counts[0] += track.missing;
             counts[1] += track.skipped;
             counts[2] += track.overlaps;
-            if combined {
-                tracks.push(track);
-            } else {
-                for (hour, audio) in hours.iter().zip(track.hours.drain(..)) {
-                    let name = format!(
-                        "{}_{}_{}_{}.mp3",
-                        hour_stem(hour, zone),
-                        safe(&group.system),
-                        group.number,
-                        safe(&group.name)
-                    );
-                    zip.add(&name, &audio)?;
-                }
-            }
-        }
-        if combined {
-            for (i, hour) in hours.iter().enumerate() {
-                // Take the hour out of every track so its audio is freed once written.
-                let audio: Vec<Vec<u8>> = tracks
-                    .iter_mut()
-                    .map(|t| std::mem::take(&mut t.hours[i]))
-                    .collect();
-                let mka_tracks: Vec<MkaTrack> = groups
-                    .iter()
-                    .zip(&tracks)
-                    .zip(&audio)
-                    .map(|((g, t), a)| MkaTrack {
-                        name: format!("{} {} {}", g.system, g.number, g.name)
-                            .trim_end()
-                            .to_string(),
-                        format: t.format,
-                        audio: a,
-                    })
-                    .collect();
-                let name = format!("{}_{system}_combined.mka", hour_stem(hour, zone));
-                let mka = mka::write(&mka_tracks);
-                drop(mka_tracks);
-                zip.add(&name, &mka)?;
+            for (hour, audio) in hours.iter().zip(track.hours.drain(..)) {
+                let name = format!(
+                    "{}_{}_{}_{}.mp3",
+                    hour_stem(hour, zone),
+                    safe(&group.system),
+                    group.number,
+                    safe(&group.name)
+                );
+                zip.add(&name, &audio)?;
             }
         }
         zip.finish().map(|zip| (zip, counts))

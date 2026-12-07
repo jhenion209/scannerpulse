@@ -137,7 +137,7 @@ export async function fetchExcel(query: URLSearchParams): Promise<Download> {
   };
 }
 
-/** The hourly timeline of the filter's talkgroups: a zip of one audio file per hour, as the body's mode says. */
+/** The hourly timeline of the filter's talkgroups: a zip of one mp3 per talkgroup per hour. */
 export async function fetchTimeline(body: Record<string, unknown>): Promise<Download> {
   const response = await fetch('/api/export/timeline', {
     method: 'POST',
