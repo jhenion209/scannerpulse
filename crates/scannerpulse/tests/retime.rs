@@ -92,17 +92,41 @@ async fn the_sql_reads_names_as_the_reader_does(pool: PgPool) {
         "20261023-100902.mp3",
         "2026102_100902.mp3",
     ];
-    for name in names {
-        let got: Option<chrono::NaiveDateTime> = sqlx::query_scalar(&format!(
+    // an impossible day: the SQL must not fail on it
+    let impossible = "20260230_100902_x.mp3";
+    for name in names.into_iter().chain([impossible]) {
+        let got: Option<String> = sqlx::query_scalar(&format!(
             "SELECT {} FROM (SELECT 'dir/' || $1 AS rel_path) c",
-            retime::NAME_TIME_SQL
+            retime::NAME_DIGITS_SQL
         ))
         .bind(name)
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(got, scannerpulse::reader::start_time(name), "{name}");
+        if name != impossible {
+            let want = scannerpulse::reader::start_time(name)
+                .map(|t| t.format("%Y%m%d%H%M%S").to_string());
+            assert_eq!(got, want, "{name}");
+        }
     }
+
+    // stored where the day would roll over to, it is not counted as a move
+    let dir = tempfile::tempdir().unwrap();
+    let places = common::seed_places(&pool, dir.path(), dir.path()).await;
+    common::insert_call(
+        &pool,
+        places,
+        impossible,
+        Utc.with_ymd_and_hms(2026, 3, 2, 16, 9, 2).unwrap(),
+        1000,
+        false,
+    )
+    .await;
+    let mut conn = pool.acquire().await.unwrap();
+    let p = retime::preview(&mut conn, places.1, chrono_tz::America::Chicago)
+        .await
+        .unwrap();
+    assert_eq!(p.moves, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
