@@ -52,6 +52,7 @@ pub mod steps;
 pub mod storage;
 pub mod store;
 pub mod talkgroups;
+pub mod timeline;
 pub mod transcriber;
 pub mod transcripts;
 pub mod update;
@@ -59,6 +60,7 @@ pub mod watcher;
 pub mod web;
 pub mod wer;
 pub mod xlsx;
+pub mod zipfile;
 
 /// The schema, applied by `scannerpulse db-update`.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");

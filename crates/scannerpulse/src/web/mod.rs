@@ -17,6 +17,7 @@ mod needs;
 mod rating;
 mod recorders;
 mod storage;
+mod timeline;
 
 /// The jobs the admin page and `jobs list` show.
 pub use jobs::LISTED as JOBS_LISTED;
@@ -413,6 +414,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/audio/{id}", get(audio::one))
         .route("/api/export/audio", post(audio::export))
+        .route("/api/export/timeline", post(timeline::export))
         .route("/api/export/xlsx", get(sheet::export))
         .route("/api/live", get(live::socket))
         .route("/api/{*rest}", axum::routing::any(no_route))

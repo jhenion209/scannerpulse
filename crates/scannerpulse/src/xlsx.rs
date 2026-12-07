@@ -117,7 +117,11 @@ pub fn workbook(sheet_name: &str, header: &[&str], rows: &[Vec<Cell>]) -> Result
             ),
         ));
     }
-    zip(&parts)
+    let parts: Vec<(String, Vec<u8>)> = parts
+        .into_iter()
+        .map(|(name, body)| (name.to_string(), body.into_bytes()))
+        .collect();
+    crate::zipfile::stored(&parts)
 }
 
 /// A column's letters: 0 is A, 25 is Z, 26 is AA.
@@ -153,85 +157,16 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// A zip of the parts, stored: local headers, the data, the central
-/// directory and its end record.
-fn zip(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (name, data) in parts {
-        let data = data.as_bytes();
-        let crc = crc32fast::hash(data);
-        let offset = u32_of(out.len())?;
-        let size = u32_of(data.len())?;
-        let name = name.as_bytes();
-        // Local file header.
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0x0800u16.to_le_bytes()); // names are UTF-8
-        out.extend_from_slice(&0u16.to_le_bytes()); // stored
-        out.extend_from_slice(&0u32.to_le_bytes()); // time and date
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(data);
-        // Its central directory entry.
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes()); // made by
-        central.extend_from_slice(&20u16.to_le_bytes()); // needed
-        central.extend_from_slice(&0x0800u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u32.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        // Extra length, comment length, disk number and internal attributes.
-        central.extend_from_slice(&[0u8; 8]);
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attributes
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name);
-    }
-    let directory_at = u32_of(out.len())?;
-    let directory_len = u32_of(central.len())?;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&[0u8; 4]); // disk numbers
-    out.extend_from_slice(&(parts.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(parts.len() as u16).to_le_bytes());
-    out.extend_from_slice(&directory_len.to_le_bytes());
-    out.extend_from_slice(&directory_at.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
-}
-
-/// A zip's 32-bit size or offset; a larger file cannot be stored.
-fn u32_of(n: usize) -> Result<u32, String> {
-    u32::try_from(n).map_err(|_| "the workbook is larger than 4 GiB".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Cell, escape, workbook};
 
-    /// The stored parts of a zip, read back by walking its local headers.
+    /// The stored parts of a zip, as text.
     fn unzip(data: &[u8]) -> Vec<(String, String)> {
-        let mut parts = Vec::new();
-        let mut pos = 0;
-        while data[pos..pos + 4] == 0x0403_4b50u32.to_le_bytes() {
-            let crc = u32::from_le_bytes(data[pos + 14..pos + 18].try_into().unwrap());
-            let size = u32::from_le_bytes(data[pos + 18..pos + 22].try_into().unwrap()) as usize;
-            let name_len =
-                u16::from_le_bytes(data[pos + 26..pos + 28].try_into().unwrap()) as usize;
-            let name = String::from_utf8(data[pos + 30..pos + 30 + name_len].to_vec()).unwrap();
-            let body = &data[pos + 30 + name_len..pos + 30 + name_len + size];
-            assert_eq!(crc32fast::hash(body), crc, "{name}");
-            parts.push((name, String::from_utf8(body.to_vec()).unwrap()));
-            pos += 30 + name_len + size;
-        }
-        parts
+        crate::zipfile::unzip(data)
+            .into_iter()
+            .map(|(n, b)| (n, String::from_utf8(b).unwrap()))
+            .collect()
     }
 
     #[test]
@@ -310,52 +245,6 @@ mod tests {
             data[data.len() - 22..data.len() - 18],
             0x0605_4b50u32.to_le_bytes()
         );
-    }
-
-    fn u16_at(data: &[u8], at: usize) -> u16 {
-        u16::from_le_bytes(data[at..at + 2].try_into().unwrap())
-    }
-
-    fn u32_at(data: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
-    }
-
-    #[test]
-    fn the_central_directory_reads_back_as_a_zip_reader_reads_it() {
-        let rows = vec![vec![Cell::Text("x".into()), Cell::Number(1.0)]];
-        let data = workbook("Calls", &["A", "B"], &rows).unwrap();
-        let end = data.len() - 22;
-        assert_eq!(data[end..end + 4], 0x0605_4b50u32.to_le_bytes());
-        let count = u16_at(&data, end + 10) as usize;
-        let directory_len = u32_at(&data, end + 12) as usize;
-        let directory_at = u32_at(&data, end + 16) as usize;
-        assert_eq!(
-            directory_at + directory_len,
-            end,
-            "the directory ends at the end record"
-        );
-        let mut pos = directory_at;
-        for _ in 0..count {
-            assert_eq!(
-                data[pos..pos + 4],
-                0x0201_4b50u32.to_le_bytes(),
-                "a central entry"
-            );
-            let name_len = u16_at(&data, pos + 28) as usize;
-            let extra = u16_at(&data, pos + 30) as usize;
-            let comment = u16_at(&data, pos + 32) as usize;
-            let local = u32_at(&data, pos + 42) as usize;
-            let name = &data[pos + 46..pos + 46 + name_len];
-            assert_eq!(
-                data[local..local + 4],
-                0x0403_4b50u32.to_le_bytes(),
-                "a local header"
-            );
-            let local_name_len = u16_at(&data, local + 26) as usize;
-            assert_eq!(&data[local + 30..local + 30 + local_name_len], name);
-            pos += 46 + name_len + extra + comment;
-        }
-        assert_eq!(pos, end, "the walk ends at the end record");
     }
 
     #[test]

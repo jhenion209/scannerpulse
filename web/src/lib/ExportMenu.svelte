@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { fetchAudio, fetchExcel, type Call } from './api';
+  import { fetchAudio, fetchExcel, fetchTimeline, type Call } from './api';
   import type { ColumnId } from './columns';
   import Dropdown from './Dropdown.svelte';
-  import { audioBody, csvText, exportName, exportQuery, pageTable, saveFile } from './exporting';
+  import { audioBody, csvText, exportName, exportQuery, pageTable, saveFile, timelineReady } from './exporting';
   import { tell } from './notice.svelte';
 
   let { calls, selecting, chosen, columns, zone, params, printChosen = $bindable(false) }: {
@@ -92,6 +92,21 @@
       busy = false;
     }
   }
+
+  // The hourly timeline needs talkgroups and a range: one mp3 per talkgroup per hour.
+  async function timeline() {
+    busy = true;
+    tell('Making the hourly timeline…');
+    try {
+      const file = await fetchTimeline(audioBody(params()));
+      saveFile(file.blob, file.name);
+      tell(file.note ?? `Saved ${file.name}.`);
+    } catch (error) {
+      tell(`The hourly timeline could not be made: ${why(error)}`);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <Dropdown summary="Export" class="export">
@@ -103,6 +118,9 @@
     <button type="button" disabled={busy || nothing} onclick={() => { close(); audio(); }}>
       Call audio — {selecting ? `${chosenCount} selected` : 'every match'}
     </button>
+    {@const unready = timelineReady(params())}
+    <button type="button" disabled={busy || unready !== null} onclick={() => { close(); timeline(); }}>Hourly timeline (zip)</button>
+    {#if unready}<p class="hint">{unready}</p>{/if}
     <p class="hint">PDF opens the print dialog: choose “Save as PDF”.</p>
   {/snippet}
 </Dropdown>

@@ -89,6 +89,19 @@ export function audioBody(list: URLSearchParams, ids?: number[]): Record<string,
   return body;
 }
 
+/** Null when the timeline export may run; else what is missing. */
+export function timelineReady(list: URLSearchParams): string | null {
+  if (!timelineGroups(list)) return 'Choose a talkgroup';
+  if (!list.get('from') || !list.get('until')) return 'Set a from and an until time';
+  if (list.get('q')?.trim()) return 'Clear the search text';
+  return null;
+}
+
+/** How many talkgroups the list's filter names. */
+function timelineGroups(list: URLSearchParams): number {
+  return (list.get('talkgroups') ?? '').split(',').filter(Boolean).length;
+}
+
 /** The file name a download's answer gives, the UTF-8 one first. */
 export function nameFromHeader(header: string | null, fallback: string): string {
   if (!header) return fallback;
