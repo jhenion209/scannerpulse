@@ -18,7 +18,7 @@ use crate::timeline::{self, Call, Hour};
 use crate::zipfile;
 
 /// The most talkgroup-hours one export covers.
-const MAX_TALKGROUP_HOURS: usize = 24;
+const MAX_TALKGROUP_HOURS: usize = 48;
 /// How long before `from` a call may start and still reach into the range.
 const LOOKBACK_MINUTES: i64 = 10;
 
@@ -82,7 +82,7 @@ fn hour_stem(hour: &Hour, zone: Tz) -> String {
 }
 
 /// `POST /api/export/timeline`: each chosen talkgroup's calls at their start
-/// times, with silence between, cut into clock hours; at most 24
+/// times, with silence between, cut into clock hours; at most 48
 /// talkgroup-hours. `X-Export-Missing`, `X-Export-Skipped` and
 /// `X-Export-Overlaps` sum what [`timeline::Track`] counts.
 pub async fn export(

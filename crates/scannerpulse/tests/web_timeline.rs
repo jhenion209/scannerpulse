@@ -180,7 +180,7 @@ async fn limits_are_refused(pool: PgPool) {
             serde_json::json!({
                 "talkgroups": format!("{dispatch},{fire}"),
                 "from": from,
-                "until": "2031-03-02T01:00:00Z",
+                "until": "2031-03-02T13:00:00Z",
             }),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
