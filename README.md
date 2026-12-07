@@ -944,6 +944,17 @@ already set in the environment wins. So far:
   a known one keeps its name. The files of each talkgroup that got calls
   are then corrected, as `talkgroup correct` does, out of `<day>/Unknown/`.
   Calls that give no system or no number stay as they are.
+- `calls retime RECORDER --names end [--confirm retime]` fixes the calls of a
+  recorder that named its files with the call's end time, so they were
+  stored that much too late. `--names end` asserts that this recorder did
+  so; it is required, as the stored calls cannot show it. The command shows
+  how many calls are stored at their file name's time and move back by
+  their length (with the first and last day and an example), how many are
+  left as they are, and how many have no length and stay; once `retime` is
+  typed, a job moves them a day at a time, logging each move.
+  `calls retime RECORDER --undo [--confirm undo]`
+  shows how many logged moves would be undone and, once `undo` is typed,
+  starts a job that puts those calls back where they were.
 - `talkgroup merge SYSTEM/NUMBER --into SYSTEM/NUMBER [--confirm NAME]`
   (and `GET /api/admin/talkgroups/<id>/merge?into=<id>`, then `POST` with
   `into` and `confirm`) joins two talkgroups of one system, for example two

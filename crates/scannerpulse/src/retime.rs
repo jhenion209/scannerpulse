@@ -422,6 +422,14 @@ async fn move_calls(
     Ok(Ok(()))
 }
 
+/// How many moves a retime logged for `source`.
+pub async fn undo_count(conn: &mut PgConnection, source: i16) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM retimed_calls WHERE source_id = $1")
+        .bind(source)
+        .fetch_one(&mut *conn)
+        .await
+}
+
 /// The word that starts an undo.
 pub const UNDO_CONFIRM: &str = "undo";
 

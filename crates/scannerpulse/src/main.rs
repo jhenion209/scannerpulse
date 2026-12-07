@@ -74,6 +74,8 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse talkgroup rename SYSTEM/NUMBER NAME
        scannerpulse talkgroups uncorrected
        scannerpulse talkgroups identify [--confirm identify]
+       scannerpulse calls retime RECORDER --names end [--confirm retime]
+       scannerpulse calls retime RECORDER --undo [--confirm undo]
        scannerpulse talkgroup correct SYSTEM/NUMBER [--confirm NAME]
        scannerpulse talkgroup merge SYSTEM/NUMBER --into SYSTEM/NUMBER [--confirm NAME]
        scannerpulse talkgroup purge SYSTEM/NUMBER [--confirm NAME]
@@ -436,6 +438,14 @@ enum Data {
     },
     /// Calls filed without a talkgroup get the one their file name names.
     Identify { confirm: Option<String> },
+    /// Calls a recorder named with their end time move back by their length,
+    /// or such a move is undone.
+    Retime {
+        recorder: String,
+        names_end: bool,
+        undo: bool,
+        confirm: Option<String>,
+    },
 }
 
 /// The recorders: the SDRTrunk folders ingest takes calls from.
@@ -1020,6 +1030,24 @@ fn parse(args: &[&str]) -> Option<Command> {
                 confirm: found.get("--confirm").map(|c| c.to_string()),
             }))
         }
+        ["calls", "retime", recorder, rest @ ..] => {
+            let found = flags(rest, &[], &["--confirm", "--names"], &["--undo"])?;
+            let undo = found.contains_key("--undo");
+            if undo && found.contains_key("--names") {
+                return None;
+            }
+            let names_end = match found.get("--names") {
+                None => false,
+                Some(&"end") => true,
+                Some(_) => return None,
+            };
+            Some(Command::Data(Data::Retime {
+                recorder: recorder.to_string(),
+                names_end,
+                undo,
+                confirm: found.get("--confirm").map(|c| c.to_string()),
+            }))
+        }
         ["talkgroup", "correct", talkgroup, rest @ ..] => {
             let found = flags(rest, &[], &["--confirm"], &[])?;
             Some(Command::Data(Data::Correct {
@@ -1239,7 +1267,11 @@ fn changes_something(command: &Command) -> bool {
         // Asked to type a name or a word (`--confirm` gives it): each
         // succeeds only once it was typed, and the change is made.
         Command::Data(
-            Data::Correct { .. } | Data::Merge { .. } | Data::Purge { .. } | Data::Identify { .. },
+            Data::Correct { .. }
+            | Data::Merge { .. }
+            | Data::Purge { .. }
+            | Data::Identify { .. }
+            | Data::Retime { .. },
         )
         | Command::Storage(
             StorageCommand::Move { .. }
@@ -2813,6 +2845,68 @@ async fn data_command(command: Data) -> CommandResult {
             )?;
             let (job, count) = scannerpulse::data::start_identify(&mut conn, &confirm, &by).await?;
             (job, format!("identify {count} calls"))
+        }
+        Data::Retime {
+            recorder,
+            names_end,
+            undo,
+            confirm,
+        } => {
+            let id = scannerpulse::retime::recorder(&mut conn, &recorder).await?;
+            if undo {
+                let moved = scannerpulse::retime::undo_count(&mut conn, id).await?;
+                println!(
+                    "{moved} calls of {recorder} that a retime moved are put back where they were"
+                );
+                let confirm = typed(
+                    confirm,
+                    &format!(
+                        "type {} to start: ",
+                        word_to_type(scannerpulse::retime::UNDO_CONFIRM)
+                    ),
+                )?;
+                let (job, count) =
+                    scannerpulse::retime::start_undo(&mut conn, id, &confirm, &by).await?;
+                (job, format!("undo {count} moves"))
+            } else {
+                if !names_end {
+                    return Err(
+                        "say that the recorder's file names gave the calls' end times: --names end"
+                            .into(),
+                    );
+                }
+                let zone = settings::load(&mut conn).await?.time_zone;
+                let preview = scannerpulse::retime::preview(&mut conn, id, zone).await?;
+                let range = match (preview.first_day, preview.last_day) {
+                    (Some(first), Some(last)) => format!(" ({first} to {last})"),
+                    _ => String::new(),
+                };
+                let example = preview
+                    .sample
+                    .first()
+                    .map(|(call, old, new)| {
+                        format!(
+                            "; e.g. call {call} {} -> {}",
+                            old.with_timezone(&zone).format("%Y-%m-%d %H:%M:%S"),
+                            new.with_timezone(&zone).format("%Y-%m-%d %H:%M:%S")
+                        )
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "{} calls of {recorder} are stored at their file name's time and move back by their length{range}; {} are left as they are; {} have no length and stay{example}",
+                    preview.moves, preview.left, preview.no_length
+                );
+                let confirm = typed(
+                    confirm,
+                    &format!(
+                        "type {} to start: ",
+                        word_to_type(scannerpulse::retime::RETIME_CONFIRM)
+                    ),
+                )?;
+                let (job, count) =
+                    scannerpulse::retime::start(&mut conn, id, true, &confirm, &by).await?;
+                (job, format!("retime {count} calls"))
+            }
         }
     };
     println!("job {job} is started: {what}; `scannerpulse jobs show {job}` follows it");
@@ -4570,6 +4664,47 @@ mod tests {
             Some(Command::Data(Data::Identify { confirm: None }))
         );
         assert_eq!(parse(&["talkgroups", "identify", "--yes"]), None);
+    }
+
+    #[test]
+    fn calls_retime_parses() {
+        let retime = |names_end, undo, confirm: Option<&str>| {
+            Some(Command::Data(Data::Retime {
+                recorder: "live".into(),
+                names_end,
+                undo,
+                confirm: confirm.map(Into::into),
+            }))
+        };
+        assert_eq!(
+            parse(&["calls", "retime", "live", "--names", "end"]),
+            retime(true, false, None)
+        );
+        assert_eq!(
+            parse(&[
+                "calls",
+                "retime",
+                "live",
+                "--names",
+                "end",
+                "--confirm",
+                "retime"
+            ]),
+            retime(true, false, Some("retime"))
+        );
+        assert_eq!(
+            parse(&["calls", "retime", "live", "--undo"]),
+            retime(false, true, None)
+        );
+        assert_eq!(
+            parse(&["calls", "retime", "live", "--undo", "--names", "end"]),
+            None
+        );
+        assert_eq!(
+            parse(&["calls", "retime", "live", "--names", "start"]),
+            None
+        );
+        assert_eq!(parse(&["calls", "retime"]), None);
     }
 
     #[test]
