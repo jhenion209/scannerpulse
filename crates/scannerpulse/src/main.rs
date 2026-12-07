@@ -1526,13 +1526,20 @@ async fn execute(command: Option<Command>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some(Command::Data(command)) => match data_command(command).await {
-            Ok(code) => code,
-            Err(error) => {
-                eprintln!("talkgroup: {error}");
-                ExitCode::FAILURE
+        Some(Command::Data(command)) => {
+            let label = if matches!(command, Data::Retime { .. }) {
+                "retime"
+            } else {
+                "talkgroup"
+            };
+            match data_command(command).await {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("{label}: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some(Command::Traffic) => match traffic_command().await {
             Ok(code) => code,
             Err(error) => {

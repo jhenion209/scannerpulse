@@ -55,11 +55,29 @@ fn matched() -> String {
     MATCHED.replace("NAME", NAME_DIGITS_SQL)
 }
 
+/// Refuses a zone the database does not know: chrono-tz accepts legacy
+/// names (`US/Central`) that a Postgres without them rejects mid-query.
+pub async fn check_zone(conn: &mut PgConnection, zone: Tz) -> Result<(), JobError> {
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(zone.name())
+            .fetch_one(&mut *conn)
+            .await?;
+    if known {
+        return Ok(());
+    }
+    Err(JobError::Refused(format!(
+        "the database does not know the time zone {}; set time_zone to its canonical name (such as America/Chicago) and try again",
+        zone.name()
+    )))
+}
+
 pub async fn preview(
     conn: &mut PgConnection,
     source: i16,
     zone: Tz,
-) -> sqlx::Result<RetimePreview> {
+) -> Result<RetimePreview, JobError> {
+    check_zone(&mut *conn, zone).await?;
     let at_name = AT_NAME;
     let (moves, left, no_length, first_day, last_day): (
         i64,
@@ -467,6 +485,7 @@ pub async fn start_undo(
         .await
         .map_err(crate::jobs::from_settings)?
         .time_zone;
+    check_zone(&mut *conn, zone).await?;
     let job = crate::jobs::create(
         &mut *conn,
         Kind::RetimeUndo,

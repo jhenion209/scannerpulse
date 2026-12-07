@@ -800,3 +800,34 @@ async fn undo_moves_a_call_back_into_its_month(pool: PgPool) {
     assert_eq!(transcript, "transcripts_y2031m11");
     assert_eq!(retimed(&pool).await, 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_zone_the_database_does_not_know_is_refused(pool: PgPool) {
+    let mut conn = pool.acquire().await.unwrap();
+    let known: Vec<String> = sqlx::query_scalar("SELECT name FROM pg_timezone_names")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    // a name chrono-tz parses that this server's tzdata lacks (a legacy link
+    // on a Debian 13 server without tzdata-legacy)
+    let Some(zone) = chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .find(|z| !known.iter().any(|k| k == z.name()))
+    else {
+        // every name is known here: the check still passes known zones
+        retime::check_zone(&mut conn, chrono_tz::America::Chicago)
+            .await
+            .unwrap();
+        eprintln!("no chrono-tz zone is unknown to this Postgres; refusal not exercised");
+        return;
+    };
+    let message = format!(
+        "the database does not know the time zone {}; set time_zone to its canonical name (such as America/Chicago) and try again",
+        zone.name()
+    );
+    let error = retime::check_zone(&mut conn, zone).await.unwrap_err();
+    assert_eq!(error.to_string(), message);
+    let error = retime::preview(&mut conn, 1, zone).await.unwrap_err();
+    assert_eq!(error.to_string(), message);
+}
