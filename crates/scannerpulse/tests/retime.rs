@@ -91,28 +91,41 @@ async fn the_sql_reads_names_as_the_reader_does(pool: PgPool) {
         "x_20261023_100902.mp3",
         "20261023-100902.mp3",
         "2026102_100902.mp3",
+        "2026-1023_100902.mp3",
+        "20261023_10090.mp3",
+        "20261023_1009021.mp3",
     ];
     // an impossible day: the SQL must not fail on it
     let impossible = "20260230_100902_x.mp3";
-    for name in names.into_iter().chain([impossible]) {
-        let got: Option<String> = sqlx::query_scalar(&format!(
-            "SELECT {} FROM (SELECT 'dir/' || $1 AS rel_path) c",
-            retime::NAME_DIGITS_SQL
-        ))
-        .bind(name)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        if name != impossible {
-            let want = scannerpulse::reader::start_time(name)
-                .map(|t| t.format("%Y%m%d%H%M%S").to_string());
-            assert_eq!(got, want, "{name}");
-        }
-    }
-
-    // stored where the day would roll over to, it is not counted as a move
     let dir = tempfile::tempdir().unwrap();
     let places = common::seed_places(&pool, dir.path(), dir.path()).await;
+    let zone = chrono_tz::America::Chicago;
+    let mut conn = pool.acquire().await.unwrap();
+    let local = NaiveDate::from_ymd_opt(2026, 10, 23)
+        .unwrap()
+        .and_hms_opt(10, 9, 2)
+        .unwrap();
+    let mut read_names = 0;
+    for name in names {
+        // stored at the reader's time (or at the time the name would have
+        // given): a move exactly when the reader reads the name; stored a
+        // second later: left exactly when the reader reads a date-time
+        let read = scannerpulse::reader::start_time(name);
+        let at = zone
+            .from_local_datetime(&read.unwrap_or(local))
+            .unwrap()
+            .with_timezone(&Utc);
+        common::insert_call(&pool, places, &format!("at/{name}"), at, 1000, false).await;
+        let later = at + chrono::Duration::seconds(1);
+        common::insert_call(&pool, places, &format!("off/{name}"), later, 1000, false).await;
+        read_names += read.is_some() as i64;
+        let p = retime::preview(&mut conn, places.1, zone).await.unwrap();
+        assert_eq!((p.moves, p.left), (read_names, read_names), "{name}");
+    }
+    drop(conn);
+
+    // stored where the day would roll over to (and with no folder), it is
+    // not counted as a move, but its name has a date-time
     common::insert_call(
         &pool,
         places,
@@ -123,10 +136,8 @@ async fn the_sql_reads_names_as_the_reader_does(pool: PgPool) {
     )
     .await;
     let mut conn = pool.acquire().await.unwrap();
-    let p = retime::preview(&mut conn, places.1, chrono_tz::America::Chicago)
-        .await
-        .unwrap();
-    assert_eq!(p.moves, 0);
+    let p = retime::preview(&mut conn, places.1, zone).await.unwrap();
+    assert_eq!((p.moves, p.left), (read_names, read_names + 1));
 }
 
 #[sqlx::test(migrations = "./migrations")]

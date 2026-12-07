@@ -9,13 +9,6 @@ use sqlx::PgConnection;
 use crate::jobs::{Job, JobError, Kind, Outcome};
 use crate::recorders::{NOT_IMPORT, Refused};
 
-/// SQL: the 14 digits `YYYYMMDDHHMMSS` the file name of the call `c` begins
-/// with (the date's dashes removed), NULL when it has no date-time. Text, so
-/// no name can make it fail; a name with an impossible day never matches.
-pub const NAME_DIGITS_SQL: &str = "(SELECT replace(m[1], '-', '') || m[2] \
-     FROM (SELECT regexp_match(regexp_replace(c.rel_path, '^.*/', ''), \
-       '^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})_([0-9]{6})') AS m) n)";
-
 /// The id of the recorder named `name`, removed or not (not an import).
 pub async fn recorder(conn: &mut PgConnection, name: &str) -> Result<i16, Refused> {
     sqlx::query_scalar(&format!(
@@ -42,17 +35,28 @@ pub struct RetimePreview {
     pub sample: Vec<(i64, DateTime<Utc>, DateTime<Utc>)>,
 }
 
-/// SQL: the call `k` is stored at its name's time in the zone `$2`. Whole
-/// seconds only: end-named calls were stored without a fraction.
-const AT_NAME: &str =
-    "to_char(k.started_at AT TIME ZONE $2, 'YYYYMMDDHH24MISS.US') = k.digits || '.000000'";
+/// SQL: the file name of the call `k` begins with a date-time as the reader
+/// reads it (`reader::start_time`), possible or not.
+const NAMED: &str =
+    "split_part(k.rel_path, '/', -1) ~ '^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})_[0-9]{6}'";
 
-/// The calls of `source` that match, `digits` being their name digits.
-const MATCHED: &str = "FROM (SELECT c.id, c.started_at, c.duration_ms, \
-     (NAME) AS digits FROM calls c WHERE c.source_id = $1) k";
+/// SQL: the calls `k` of the recorder `$1`, with `matched` when a call is
+/// stored at its file name's time in the zone `$2`: its local time, printed
+/// either way the reader accepts, begins the name. Whole seconds only:
+/// end-named calls were stored without a fraction. No regex: this runs on
+/// every call of a recorder. `MORE` ends the subquery: a narrower range, or
+/// `OFFSET 0` so that Postgres computes `matched` once per call, not once in
+/// each aggregate that reads it. A `CASE`, not `AND`: Postgres then guesses
+/// that many calls match, and finds the sample's oldest five by the index.
+const CALLS: &str = "FROM (SELECT c.id, c.started_at, c.duration_ms, c.location_id, c.rel_path, \
+       CASE WHEN date_trunc('second', c.started_at) = c.started_at THEN \
+         starts_with(split_part(c.rel_path, '/', -1), to_char(c.started_at AT TIME ZONE $2, 'YYYYMMDD_HH24MISS')) \
+         OR starts_with(split_part(c.rel_path, '/', -1), to_char(c.started_at AT TIME ZONE $2, 'YYYY-MM-DD_HH24MISS')) \
+       ELSE false END AS matched \
+     FROM calls c WHERE c.source_id = $1 MORE) k";
 
-fn matched() -> String {
-    MATCHED.replace("NAME", NAME_DIGITS_SQL)
+fn calls(more: &str) -> String {
+    CALLS.replace("MORE", more)
 }
 
 /// Refuses a zone the database does not know: chrono-tz accepts legacy
@@ -77,30 +81,11 @@ pub async fn preview(
     source: i16,
     zone: Tz,
 ) -> Result<RetimePreview, JobError> {
-    check_zone(&mut *conn, zone).await?;
-    let at_name = AT_NAME;
-    let (moves, left, no_length, first_day, last_day): (
-        i64,
-        i64,
-        i64,
-        Option<NaiveDate>,
-        Option<NaiveDate>,
-    ) = sqlx::query_as(&format!(
-        "SELECT count(*) FILTER (WHERE k.duration_ms > 0 AND {at_name}), \
-                count(*) FILTER (WHERE k.duration_ms > 0 AND k.digits IS NOT NULL AND NOT ({at_name})), \
-                count(*) FILTER (WHERE coalesce(k.duration_ms, 0) <= 0 AND {at_name}), \
-                min((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND {at_name}), \
-                max((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND {at_name}) {}",
-        matched()
-    ))
-    .bind(source)
-    .bind(zone.name())
-    .fetch_one(&mut *conn)
-    .await?;
+    let (moves, left, no_length, first_day, last_day) = tally(&mut *conn, source, zone).await?;
     let sample = sqlx::query_as(&format!(
         "SELECT k.id, k.started_at, k.started_at - k.duration_ms * interval '1 millisecond' {} \
-         WHERE k.duration_ms > 0 AND {at_name} ORDER BY k.started_at, k.id LIMIT 5",
-        matched()
+         WHERE k.duration_ms > 0 AND k.matched ORDER BY k.started_at, k.id LIMIT 5",
+        calls("")
     ))
     .bind(source)
     .bind(zone.name())
@@ -114,6 +99,34 @@ pub async fn preview(
         last_day,
         sample,
     })
+}
+
+/// The preview's counts and days, without the sample.
+async fn tally(
+    conn: &mut PgConnection,
+    source: i16,
+    zone: Tz,
+) -> Result<(i64, i64, i64, Option<NaiveDate>, Option<NaiveDate>), JobError> {
+    check_zone(&mut *conn, zone).await?;
+    let (moves, left, no_length, first_day, last_day): (
+        i64,
+        i64,
+        i64,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+    ) = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE k.duration_ms > 0 AND k.matched), \
+                count(*) FILTER (WHERE k.duration_ms > 0 AND NOT k.matched AND {NAMED}), \
+                count(*) FILTER (WHERE coalesce(k.duration_ms, 0) <= 0 AND k.matched), \
+                min((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND k.matched), \
+                max((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND k.matched) {}",
+        calls("OFFSET 0")
+    ))
+    .bind(source)
+    .bind(zone.name())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((moves, left, no_length, first_day, last_day))
 }
 
 /// The word that starts a run.
@@ -143,8 +156,8 @@ pub async fn start(
         .await
         .map_err(crate::jobs::from_settings)?
         .time_zone;
-    let preview = preview(conn, source, zone).await?;
-    let (Some(first), Some(last)) = (preview.first_day, preview.last_day) else {
+    let (moves, _, _, first_day, last_day) = tally(&mut *conn, source, zone).await?;
+    let (Some(first), Some(last)) = (first_day, last_day) else {
         return Err(JobError::Refused(
             "no call of this recorder is stored at its file name's time".into(),
         ));
@@ -156,7 +169,7 @@ pub async fn start(
         &mut *tx,
         Kind::Retime,
         &serde_json::json!({"source": source, "zone": zone.name()}),
-        Some(preview.moves),
+        Some(moves),
         started_by,
     )
     .await?;
@@ -177,11 +190,11 @@ pub async fn start(
         None,
         &format!(
             "started job {job} (retime): recorder {source}, {} calls from {first} to {last}",
-            preview.moves
+            moves
         ),
     )
     .await;
-    Ok((job, preview.moves))
+    Ok((job, moves))
 }
 
 /// A run's state between steps: the local day it takes next, the last day
@@ -330,11 +343,9 @@ async fn move_day(
            WHERE o.location_id = k.location_id AND o.rel_path = k.rel_path AND o.id <> k.id \
              AND o.started_at >= date_trunc('month', k.new, 'UTC') \
              AND o.started_at < date_trunc('month', k.new, 'UTC') + interval '1 month') \
-         FROM (SELECT c.id, c.started_at, c.duration_ms, c.location_id, c.rel_path, \
-                 c.started_at - c.duration_ms * interval '1 millisecond' AS new, \
-                 ({NAME_DIGITS_SQL}) AS digits \
-               FROM calls c WHERE c.source_id = $1 AND c.started_at >= $3 AND c.started_at < $4) k \
-         WHERE k.duration_ms > 0 AND {AT_NAME}"
+         FROM (SELECT k.*, k.started_at - k.duration_ms * interval '1 millisecond' AS new {} \
+               WHERE k.duration_ms > 0 AND k.matched) k",
+        calls("AND c.started_at >= $3 AND c.started_at < $4")
     ))
     .bind(source)
     .bind(zone.name())
