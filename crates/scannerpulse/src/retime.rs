@@ -131,8 +131,11 @@ pub async fn start(
             "no call of this recorder is stored at its file name's time".into(),
         ));
     };
+    // the job and its state in one commit: no runner sees it without state
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
     let job = crate::jobs::create(
-        &mut *conn,
+        &mut *tx,
         Kind::Retime,
         &serde_json::json!({"source": source, "zone": zone.name()}),
         Some(preview.moves),
@@ -147,8 +150,9 @@ pub async fn start(
     sqlx::query("UPDATE jobs SET work = $2 WHERE id = $1")
         .bind(job)
         .bind(serde_json::to_value(&work).expect("plain data"))
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     crate::audit::record(
         &mut *conn,
         started_by,
@@ -358,21 +362,26 @@ async fn move_calls(
     from: DateTime<Utc>,
     until: DateTime<Utc>,
 ) -> sqlx::Result<Result<(), String>> {
-    let Some(earliest) = news.iter().min() else {
+    let (Some(earliest), Some(latest)) = (news.iter().min(), news.iter().max()) else {
         return Ok(Ok(()));
     };
     crate::store::ensure_partition(&mut *conn, *earliest).await?;
+    crate::store::ensure_partition(&mut *conn, *latest).await?;
     sqlx::query("SET CONSTRAINTS ALL DEFERRED")
         .execute(&mut *conn)
         .await?;
     for table in REFERRERS {
+        // the range lets Postgres skip the months of partitioned transcripts
         sqlx::query(&format!(
             "UPDATE {table} t SET started_at = m.new FROM {MOVES} \
-             WHERE t.call_id = m.id AND t.started_at = m.old"
+             WHERE t.call_id = m.id AND t.started_at = m.old \
+               AND t.started_at >= $4 AND t.started_at < $5"
         ))
         .bind(ids)
         .bind(olds)
         .bind(news)
+        .bind(from)
+        .bind(until)
         .execute(&mut *conn)
         .await?;
     }

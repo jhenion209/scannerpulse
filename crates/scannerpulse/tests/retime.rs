@@ -759,3 +759,44 @@ async fn nothing_to_undo_is_refused(pool: PgPool) {
         .unwrap();
     assert_eq!(jobs, 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undo_moves_a_call_back_into_its_month(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    // 2031-11-01 00:00:05Z moves to 2031-10-31 23:59:45Z and back
+    let old = Utc.with_ymd_and_hms(2031, 11, 1, 0, 0, 5).unwrap();
+    let ((_, source), call) =
+        seeded(&pool, dir.path(), "d/20311031_190005_a.mp3", old, 20000).await;
+    sqlx::query(
+        "INSERT INTO transcripts (call_id, started_at, text, origin) VALUES ($1, $2, 'hi', 'machine')",
+    )
+    .bind(call)
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    run(&pool, source).await;
+    assert_eq!(
+        started(&pool, call).await,
+        Utc.with_ymd_and_hms(2031, 10, 31, 23, 59, 45).unwrap()
+    );
+    let mut conn = pool.acquire().await.unwrap();
+    let (job, _) = retime::start_undo(&mut conn, source, retime::UNDO_CONFIRM, "ann")
+        .await
+        .unwrap();
+    run_jobs(&pool).await;
+    assert_eq!(job_end(&pool, job).await.0, "done");
+    let (at, part, transcript): (chrono::DateTime<Utc>, String, String) = sqlx::query_as(
+        "SELECT c.started_at, c.tableoid::regclass::text, t.tableoid::regclass::text \
+         FROM calls c JOIN transcripts t ON t.call_id = c.id AND t.started_at = c.started_at \
+         WHERE c.id = $1",
+    )
+    .bind(call)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(at, old);
+    assert_eq!(part, "calls_y2031m11");
+    assert_eq!(transcript, "transcripts_y2031m11");
+    assert_eq!(retimed(&pool).await, 0);
+}

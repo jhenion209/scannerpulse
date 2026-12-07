@@ -150,6 +150,18 @@ No code. CT 560, database `scannerpulse_timeline` only.
 - [ ] **Step 1:** Undo the hand test: as postgres, in one transaction with `session_replication_role = replica` (acceptable on this throwaway copy), set `calls` and `transcripts` rows listed in `retime_backup` back to `old_at`; check 54,668 calls at `old_at`; drop `retime_backup`.
 - [ ] **Step 2:** Build the release binary on CT 555, push it as `/root/scannerpulse-timeline`, start `web` once against the copy so migrations run, stop it.
 - [ ] **Step 3:** Preview: `scannerpulse calls retime live --names end` against the copy (the lab's recorder name is `live`); record the counts.
-- [ ] **Step 4:** Run with `--confirm retime` and let a job runner step it (the `web` process runs jobs; the README names how); record how long it takes.
-- [ ] **Step 5:** Check: same-talkgroup overlap rate under 1.5 % on 2025-03-12, 2025-08-15, 2026-03-10, 2026-10-23 and 2026-10-24; the TG 9 48-hour export (2026-10-23T08:00Z to 2026-10-25T08:00Z) reports at most 2 overlaps; a second preview shows 0 to move.
-- [ ] **Step 6:** Report to the owner. Nothing on the real lab database or production without the owner's go-ahead.
+- [ ] **Step 4:** Baseline, as postgres on the copy:
+  - record `pg_database_size(current_database())`, `pg_total_relation_size('calls')`, `pg_total_relation_size('transcripts')`, `pg_current_wal_lsn()`, and free space of the data and WAL archive volumes (`df -h`);
+  - snapshot for the undo check: `\copy (SELECT id, started_at FROM calls WHERE source_id = <live> ORDER BY id) TO '/root/retime-calls.csv'` and `\copy (SELECT t.call_id, t.started_at FROM transcripts t JOIN calls c ON c.id = t.call_id AND c.started_at = t.started_at WHERE c.source_id = <live> ORDER BY 1) TO '/root/retime-transcripts.csv'` (files, so the snapshot does not grow the database);
+  - for the step plans: `ALTER DATABASE scannerpulse_timeline SET session_preload_libraries = 'auto_explain'`, with `auto_explain.log_min_duration = '2s'`, `auto_explain.log_analyze = on`, `auto_explain.log_buffers = on`, `log_min_duration_statement = '1s'`; start `web` after this so its sessions load it.
+- [ ] **Step 5:** Run with `--confirm retime` and let a job runner step it (the `web` process runs jobs; the README names how). Record:
+  - wall time (`finished_at - started_at` in `jobs`);
+  - the slowest step and its statements, from the Postgres log;
+  - the logged plan of one busy step: the `transcripts` UPDATE must show `Subplans Removed` (one or two month partitions scanned, not all), with its buffers.
+- [ ] **Step 6:** After: the same sizes and `pg_current_wal_lsn()` as Step 4; WAL written = `pg_wal_lsn_diff(after, before)`; free space again.
+- [ ] **Step 7:** Check: same-talkgroup overlap rate under 1.5 % on 2025-03-12, 2025-08-15, 2026-03-10, 2026-10-23 and 2026-10-24; the TG 9 48-hour export (2026-10-23T08:00Z to 2026-10-25T08:00Z) reports at most 2 overlaps; a second preview shows 0 to move.
+- [ ] **Step 8:** Undo round trip: `scannerpulse calls retime live --undo --confirm undo`; record its wall time. Export both snapshots again to new files and `cmp` them with Step 4's: they must match exactly. `retimed_calls` has 0 rows for the recorder.
+- [ ] **Step 9:** Run the retime again (Step 5's command) for the final state; repeat Step 7's checks. Then `ALTER DATABASE scannerpulse_timeline RESET` each setting Step 4 set.
+- [ ] **Step 10:** Report to the owner: Steps 3-9's numbers. Nothing on the real lab database or production without the owner's go-ahead.
+
+Rollout note: before the production run, check production's free disk and WAL archive space against the growth measured in Steps 4-6 (database size and WAL written), with a wide margin.
