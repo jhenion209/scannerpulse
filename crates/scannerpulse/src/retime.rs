@@ -196,19 +196,61 @@ const REFERRERS: [&str; 6] = [
 /// SQL: the moves of a step, `$1` ids, `$2` old and `$3` new starts.
 const MOVES: &str = "unnest($1::bigint[], $2::timestamptz[], $3::timestamptz[]) m(id, old, new)";
 
+/// The recorder and zone of a retime or undo job.
+fn params(job: &Job) -> Option<(i16, Tz)> {
+    let source = job.params.get("source")?.as_i64()?;
+    let zone = job.params.get("zone")?.as_str()?.parse::<Tz>().ok()?;
+    Some((source as i16, zone))
+}
+
+/// The instants `[from, until)` of the local day `day` in `zone`, and the
+/// day after it.
+fn day_bounds(
+    day: NaiveDate,
+    zone: Tz,
+) -> Result<(DateTime<Utc>, DateTime<Utc>, NaiveDate), String> {
+    let next = day
+        .succ_opt()
+        .ok_or_else(|| format!("{day} is the last day there is"))?;
+    let from = crate::backfill::start_of(day, zone)?;
+    let until = crate::backfill::start_of(next, zone)?;
+    Ok((from, until, next))
+}
+
+/// Ends the savepoint `tx` of the day `day`: commits it when `result` is a
+/// success; rolls it back and gives the job's failure when the day was
+/// refused or broke a key (no retry would fix either).
+async fn settle<T>(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    day: NaiveDate,
+    result: sqlx::Result<Result<T, String>>,
+) -> sqlx::Result<Result<T, Outcome>> {
+    let why = match result {
+        Ok(Ok(value)) => {
+            tx.commit().await?;
+            return Ok(Ok(value));
+        }
+        Ok(Err(why)) => why,
+        // a broken key or a row with no partition
+        Err(sqlx::Error::Database(error))
+            if error.code().is_some_and(|code| code.starts_with("23")) =>
+        {
+            error.to_string()
+        }
+        Err(error) => return Err(error),
+    };
+    tx.rollback().await?;
+    Ok(Err(Outcome::Failed(format!(
+        "{day}: {why}; nothing of that day was moved"
+    ))))
+}
+
 /// Moves one local day's matches back by their length. The whole day is
 /// one savepoint: a broken key or a dangling `ingest_files` row rolls it
 /// back and fails the job, so a failure changes nothing.
 pub(crate) async fn step(conn: &mut PgConnection, job: &Job) -> sqlx::Result<Outcome> {
-    let source = job.params.get("source").and_then(|v| v.as_i64());
-    let zone = job
-        .params
-        .get("zone")
-        .and_then(|v| v.as_str())
-        .and_then(|z| z.parse::<Tz>().ok());
-    let (Some(source), Some(zone), Ok(mut work)) = (
-        source,
-        zone,
+    let (Some((source, zone)), Ok(mut work)) = (
+        params(job),
         serde_json::from_value::<RetimeWork>(job.work.clone()),
     ) else {
         return Ok(Outcome::Failed(format!(
@@ -220,44 +262,23 @@ pub(crate) async fn step(conn: &mut PgConnection, job: &Job) -> sqlx::Result<Out
         return Ok(Outcome::Done(work.moved, work.summary()));
     }
     let day = work.next_day;
-    let Some(next) = day.succ_opt() else {
-        return Ok(Outcome::Failed(format!("{day} is the last day there is")));
-    };
-    let bounds = crate::backfill::start_of(day, zone)
-        .and_then(|from| Ok((from, crate::backfill::start_of(next, zone)?)));
-    let (from, until) = match bounds {
+    let (from, until, next) = match day_bounds(day, zone) {
         Ok(bounds) => bounds,
         Err(why) => return Ok(Outcome::Failed(why)),
     };
 
     use sqlx::Connection;
     let mut tx = conn.begin().await?;
-    match move_day(&mut tx, source as i16, zone, from, until, job.id).await {
-        Ok(Ok((moved, skipped))) => {
-            tx.commit().await?;
-            if moved > 0 {
-                work.days += 1;
-            }
-            work.moved += moved;
-            work.skipped += skipped;
-        }
-        Ok(Err(why)) => {
-            tx.rollback().await?;
-            return Ok(Outcome::Failed(format!(
-                "{day}: {why}; nothing of that day was moved"
-            )));
-        }
-        // a broken key or a row with no partition: no retry would fix it
-        Err(sqlx::Error::Database(error))
-            if error.code().is_some_and(|code| code.starts_with("23")) =>
-        {
-            tx.rollback().await?;
-            return Ok(Outcome::Failed(format!(
-                "{day}: {error}; nothing of that day was moved"
-            )));
-        }
-        Err(error) => return Err(error),
+    let result = move_day(&mut tx, source, zone, from, until, job.id).await;
+    let (moved, skipped) = match settle(tx, day, result).await? {
+        Ok(counts) => counts,
+        Err(failed) => return Ok(failed),
+    };
+    if moved > 0 {
+        work.days += 1;
     }
+    work.moved += moved;
+    work.skipped += skipped;
     work.next_day = next;
     if next > work.last_day {
         return Ok(Outcome::Done(work.moved, work.summary()));
@@ -306,13 +327,9 @@ async fn move_day(
         olds.push(old);
         news.push(new);
     }
-    let Some(earliest) = news.iter().min() else {
+    if ids.is_empty() {
         return Ok(Ok((0, skipped)));
-    };
-    crate::store::ensure_partition(&mut *conn, *earliest).await?;
-    sqlx::query("SET CONSTRAINTS ALL DEFERRED")
-        .execute(&mut *conn)
-        .await?;
+    }
     sqlx::query(&format!(
         "INSERT INTO retimed_calls (call_id, source_id, old_started_at, new_started_at, job_id) \
          SELECT m.id, $4, m.old, m.new, $5 FROM {MOVES}"
@@ -324,14 +341,38 @@ async fn move_day(
     .bind(job)
     .execute(&mut *conn)
     .await?;
+    Ok(move_calls(conn, &ids, &olds, &news, from, until)
+        .await?
+        .map(|()| (ids.len() as i64, skipped)))
+}
+
+/// Moves the calls `ids` from `olds` (all in `[from, until)`) to `news`,
+/// with every row that refers to them. Returns why not when a call was not
+/// where it should be or an `ingest_files` row would dangle; a broken key
+/// comes back as the database's error. The caller rolls back either.
+async fn move_calls(
+    conn: &mut PgConnection,
+    ids: &[i64],
+    olds: &[DateTime<Utc>],
+    news: &[DateTime<Utc>],
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> sqlx::Result<Result<(), String>> {
+    let Some(earliest) = news.iter().min() else {
+        return Ok(Ok(()));
+    };
+    crate::store::ensure_partition(&mut *conn, *earliest).await?;
+    sqlx::query("SET CONSTRAINTS ALL DEFERRED")
+        .execute(&mut *conn)
+        .await?;
     for table in REFERRERS {
         sqlx::query(&format!(
             "UPDATE {table} t SET started_at = m.new FROM {MOVES} \
              WHERE t.call_id = m.id AND t.started_at = m.old"
         ))
-        .bind(&ids)
-        .bind(&olds)
-        .bind(&news)
+        .bind(ids)
+        .bind(olds)
+        .bind(news)
         .execute(&mut *conn)
         .await?;
     }
@@ -339,22 +380,26 @@ async fn move_day(
         "UPDATE ingest_files f SET call_started_at = m.new FROM {MOVES} \
          WHERE f.call_id = m.id AND f.call_started_at = m.old"
     ))
-    .bind(&ids)
-    .bind(&olds)
-    .bind(&news)
+    .bind(ids)
+    .bind(olds)
+    .bind(news)
     .execute(&mut *conn)
     .await?;
-    sqlx::query(&format!(
+    let moved = sqlx::query(&format!(
         "UPDATE calls c SET started_at = m.new FROM {MOVES} \
          WHERE c.id = m.id AND c.started_at = m.old AND c.started_at >= $4 AND c.started_at < $5"
     ))
-    .bind(&ids)
-    .bind(&olds)
-    .bind(&news)
+    .bind(ids)
+    .bind(olds)
+    .bind(news)
     .bind(from)
     .bind(until)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
+    if moved != ids.len() as u64 {
+        return Ok(Err(format!("{} calls to move, {moved} moved", ids.len())));
+    }
     // the keys are checked here, not at the job's commit, so a broken one
     // fails this day alone
     sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
@@ -366,7 +411,7 @@ async fn move_day(
            AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.id = f.call_id AND c.started_at = f.call_started_at) \
          LIMIT 1",
     )
-    .bind(&ids)
+    .bind(ids)
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(row) = dangling {
@@ -374,10 +419,167 @@ async fn move_day(
             "ingest_files row {row} would point at no call"
         )));
     }
-    Ok(Ok((ids.len() as i64, skipped)))
+    Ok(Ok(()))
 }
 
-/// Undoes a run: built by the next task.
-pub(crate) async fn undo_step(_conn: &mut PgConnection, _job: &Job) -> sqlx::Result<Outcome> {
-    Ok(Outcome::Failed("undo is not built yet".into()))
+/// The word that starts an undo.
+pub const UNDO_CONFIRM: &str = "undo";
+
+/// Adds a job that puts every call of `source` a retime moved back where it
+/// was, once the owner types [`UNDO_CONFIRM`]. Returns its id and the
+/// number of moves on record.
+pub async fn start_undo(
+    conn: &mut PgConnection,
+    source: i16,
+    confirm: &str,
+    started_by: &str,
+) -> Result<(i64, i64), JobError> {
+    if confirm != UNDO_CONFIRM {
+        return Err(JobError::Refused(format!("type {UNDO_CONFIRM} to confirm")));
+    }
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM retimed_calls WHERE source_id = $1")
+        .bind(source)
+        .fetch_one(&mut *conn)
+        .await?;
+    if total == 0 {
+        return Err(JobError::Refused(
+            "no call of this recorder was moved by a retime".into(),
+        ));
+    }
+    let zone = crate::settings::load(&mut *conn)
+        .await
+        .map_err(crate::jobs::from_settings)?
+        .time_zone;
+    let job = crate::jobs::create(
+        &mut *conn,
+        Kind::RetimeUndo,
+        &serde_json::json!({"source": source, "zone": zone.name()}),
+        Some(total),
+        started_by,
+    )
+    .await?;
+    crate::audit::record(
+        &mut *conn,
+        started_by,
+        None,
+        &format!("started job {job} (retime_undo): recorder {source}, {total} calls"),
+    )
+    .await;
+    Ok((job, total))
+}
+
+/// An undo's counts between steps.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct UndoWork {
+    /// Days that had calls to put back.
+    days: i64,
+    moved: i64,
+    /// Calls no longer at their new time.
+    skipped: i64,
+}
+
+impl UndoWork {
+    fn summary(&self) -> String {
+        format!(
+            "{} calls put back at their old times over {} days; {} skipped (gone)",
+            self.moved, self.days, self.skipped
+        )
+    }
+}
+
+/// Puts back one local day (by new time) of the newest run on record for
+/// the recorder, in one savepoint as a run's day is. Done when the recorder
+/// has no `retimed_calls` left.
+pub(crate) async fn undo_step(conn: &mut PgConnection, job: &Job) -> sqlx::Result<Outcome> {
+    let (Some((source, zone)), Ok(mut work)) = (
+        params(job),
+        serde_json::from_value::<UndoWork>(job.work.clone()),
+    ) else {
+        return Ok(Outcome::Failed(format!(
+            "the job's parameters are not a retime undo's: {} {}",
+            job.params, job.work
+        )));
+    };
+    let latest: Option<(i64, NaiveDate)> = sqlx::query_as(
+        "SELECT job_id, max((new_started_at AT TIME ZONE $2)::date) FROM retimed_calls \
+         WHERE source_id = $1 \
+           AND job_id = (SELECT max(job_id) FROM retimed_calls WHERE source_id = $1) \
+         GROUP BY job_id",
+    )
+    .bind(source)
+    .bind(zone.name())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((run, day)) = latest else {
+        return Ok(Outcome::Done(work.moved + work.skipped, work.summary()));
+    };
+    let (from, until, _) = match day_bounds(day, zone) {
+        Ok(bounds) => bounds,
+        Err(why) => return Ok(Outcome::Failed(why)),
+    };
+
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    let result = undo_day(&mut tx, source, run, from, until).await;
+    let (moved, skipped) = match settle(tx, day, result).await? {
+        Ok(counts) => counts,
+        Err(failed) => return Ok(failed),
+    };
+    if moved > 0 {
+        work.days += 1;
+    }
+    work.moved += moved;
+    work.skipped += skipped;
+    Ok(Outcome::More {
+        done: work.moved + work.skipped,
+        total: job.total,
+        message: format!("{day} of job {run} done; {}", work.summary()),
+        work: serde_json::to_value(&work).expect("plain data"),
+    })
+}
+
+/// Puts back the calls run `run` moved to `[from, until)` and deletes their
+/// `retimed_calls` rows, those of calls no longer at their new time too.
+/// Returns the calls put back and skipped, or why the day must not be.
+async fn undo_day(
+    conn: &mut PgConnection,
+    source: i16,
+    run: i64,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> sqlx::Result<Result<(i64, i64), String>> {
+    let rows: Vec<(i64, DateTime<Utc>, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT r.call_id, r.new_started_at, r.old_started_at, EXISTS (SELECT 1 FROM calls c \
+           WHERE c.id = r.call_id AND c.started_at = r.new_started_at) \
+         FROM retimed_calls r WHERE r.source_id = $1 AND r.job_id = $2 \
+           AND r.new_started_at >= $3 AND r.new_started_at < $4",
+    )
+    .bind(source)
+    .bind(run)
+    .bind(from)
+    .bind(until)
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+    let at: Vec<DateTime<Utc>> = rows.iter().map(|r| r.1).collect();
+    sqlx::query(
+        "DELETE FROM retimed_calls r USING unnest($1::bigint[], $2::timestamptz[]) d(id, at) \
+         WHERE r.call_id = d.id AND r.new_started_at = d.at",
+    )
+    .bind(&ids)
+    .bind(&at)
+    .execute(&mut *conn)
+    .await?;
+    let skipped = rows.iter().filter(|r| !r.3).count() as i64;
+    let (mut ids, mut news, mut olds) = (vec![], vec![], vec![]);
+    for (id, new, old, _) in rows.into_iter().filter(|r| r.3) {
+        ids.push(id);
+        news.push(new);
+        olds.push(old);
+    }
+    // from the new time back to the old: the run's move in reverse
+    Ok(move_calls(conn, &ids, &news, &olds, from, until)
+        .await?
+        .map(|()| (ids.len() as i64, skipped)))
 }

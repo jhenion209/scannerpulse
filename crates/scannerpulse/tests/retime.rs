@@ -583,3 +583,179 @@ async fn a_move_that_would_collide_is_skipped(pool: PgPool) {
         "0 calls moved back by their length over 0 days; 1 skipped"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_the_update_misses_fails_the_day(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Utc.with_ymd_and_hms(2031, 10, 5, 15, 9, 2).unwrap();
+    let ((_, source), call) =
+        seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", old, 10000).await;
+    // a trigger that drops every update of a call: the move changes no row
+    sqlx::query(
+        "CREATE FUNCTION retime_keep() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RETURN NULL; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER retime_keep BEFORE UPDATE ON calls \
+         FOR EACH ROW EXECUTE FUNCTION retime_keep()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+        .await
+        .unwrap();
+    run_jobs(&pool).await;
+    assert_eq!(started(&pool, call).await, old);
+    assert_eq!(retimed(&pool).await, 0);
+    let (state, message) = job_end(&pool, job).await;
+    assert_eq!(state, "failed", "{message}");
+    assert!(message.contains("1 calls to move, 0 moved"), "{message}");
+}
+
+/// Runs a retime over `source` to its end.
+async fn run(pool: &PgPool, source: i16) {
+    let mut conn = pool.acquire().await.unwrap();
+    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+        .await
+        .unwrap();
+    run_jobs(pool).await;
+    assert_eq!(job_end(pool, job).await.0, "done");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undo_restores_the_old_times(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Utc.with_ymd_and_hms(2031, 10, 5, 15, 9, 2).unwrap();
+    let ((location, source), call) =
+        seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", old, 18072).await;
+    // a second call a day later: a second step
+    let old2 = Utc.with_ymd_and_hms(2031, 10, 6, 15, 9, 2).unwrap();
+    let (call2, _) = common::insert_call(
+        &pool,
+        (location, source),
+        "d/20311006_100902_a.mp3",
+        old2,
+        5000,
+        false,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO transcripts (call_id, started_at, text, origin) VALUES ($1, $2, 'hi', 'machine')",
+    )
+    .bind(call)
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO ingest_files (source_id, rel_path, first_seen, seen_at, state, call_id, call_started_at) \
+         VALUES ($1, 'd/20311005_100902_a.mp3', now(), now(), 'done', $2, $3)",
+    )
+    .bind(source)
+    .bind(call)
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    run(&pool, source).await;
+    let new = old - chrono::Duration::milliseconds(18072);
+    // written after the run, at the new time
+    sqlx::query(
+        "INSERT INTO transcript_ratings (call_id, started_at, rater, stars, origin) \
+         VALUES ($1, $2, 'ann', 4, 'web')",
+    )
+    .bind(call)
+    .bind(new)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        retime::start_undo(&mut conn, source, "yes", "ann")
+            .await
+            .is_err()
+    );
+    let (job, total) = retime::start_undo(&mut conn, source, retime::UNDO_CONFIRM, "ann")
+        .await
+        .unwrap();
+    assert_eq!(total, 2);
+    run_jobs(&pool).await;
+
+    let at: Vec<(String, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT 'calls', started_at FROM calls WHERE id = $1 \
+         UNION ALL SELECT 'transcripts', started_at FROM transcripts WHERE call_id = $1 \
+         UNION ALL SELECT 'ratings', started_at FROM transcript_ratings WHERE call_id = $1 \
+         UNION ALL SELECT 'ingest', call_started_at FROM ingest_files WHERE call_id = $1",
+    )
+    .bind(call)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(at.len(), 4, "{at:?}");
+    assert!(at.iter().all(|(_, t)| *t == old), "{at:?}");
+    assert_eq!(started(&pool, call2).await, old2);
+    assert_eq!(retimed(&pool).await, 0);
+    let (state, message) = job_end(&pool, job).await;
+    assert_eq!(state, "done", "{message}");
+    assert_eq!(
+        message,
+        "2 calls put back at their old times over 2 days; 0 skipped (gone)"
+    );
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE what LIKE 'started job % (retime_undo)%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undo_skips_a_call_that_is_gone(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Utc.with_ymd_and_hms(2031, 10, 5, 15, 9, 2).unwrap();
+    let ((_, source), call) =
+        seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", old, 10000).await;
+    run(&pool, source).await;
+    sqlx::query("DELETE FROM calls WHERE id = $1")
+        .bind(call)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let (job, _) = retime::start_undo(&mut conn, source, retime::UNDO_CONFIRM, "ann")
+        .await
+        .unwrap();
+    run_jobs(&pool).await;
+    assert_eq!(retimed(&pool).await, 0);
+    let (state, message) = job_end(&pool, job).await;
+    assert_eq!(state, "done", "{message}");
+    assert_eq!(
+        message,
+        "0 calls put back at their old times over 0 days; 1 skipped (gone)"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nothing_to_undo_is_refused(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let at = Utc.with_ymd_and_hms(2031, 10, 5, 15, 9, 2).unwrap();
+    let ((_, source), _) = seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", at, 10000).await;
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        retime::start_undo(&mut conn, source, retime::UNDO_CONFIRM, "ann")
+            .await
+            .is_err()
+    );
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0);
+}
