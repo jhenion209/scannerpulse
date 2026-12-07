@@ -38,10 +38,15 @@ pub enum Kind {
     /// Gives each call filed without a talkgroup the one its file name
     /// names, then corrects those talkgroups' files.
     Identify,
+    /// Moves a recorder's calls stored at their file name's time, which was
+    /// their end, back by their length; a local day a step.
+    Retime,
+    /// Moves the calls a retime moved back to where they were.
+    RetimeUndo,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Queue,
         Kind::AsrRun,
         Kind::Correct,
@@ -53,6 +58,8 @@ impl Kind {
         Kind::Import,
         Kind::Consolidate,
         Kind::Identify,
+        Kind::Retime,
+        Kind::RetimeUndo,
     ];
 
     /// Whether the job changes archive files: a step of the conversion and
@@ -84,6 +91,8 @@ impl Kind {
             Kind::Import => "import",
             Kind::Consolidate => "consolidate",
             Kind::Identify => "identify",
+            Kind::Retime => "retime",
+            Kind::RetimeUndo => "retime_undo",
         }
     }
 
@@ -100,6 +109,8 @@ impl Kind {
             "import" => Some(Kind::Import),
             "consolidate" => Some(Kind::Consolidate),
             "identify" => Some(Kind::Identify),
+            "retime" => Some(Kind::Retime),
+            "retime_undo" => Some(Kind::RetimeUndo),
             _ => None,
         }
     }
@@ -471,6 +482,8 @@ pub async fn step(
             Some(Kind::Identify) => {
                 crate::data::identify_step(&mut tx, &job, context.file_limit).await?
             }
+            Some(Kind::Retime) => crate::retime::step(&mut tx, &job).await?,
+            Some(Kind::RetimeUndo) => crate::retime::undo_step(&mut tx, &job).await?,
             None => Outcome::Failed(format!("no runner knows jobs of the kind {:?}", job.kind)),
         }
     };
