@@ -442,6 +442,8 @@ enum Data {
     /// or such a move is undone.
     Retime {
         recorder: String,
+        /// Local days, first and last included, a run is kept to.
+        days: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
         names_end: bool,
         undo: bool,
         confirm: Option<String>,
@@ -1031,11 +1033,26 @@ fn parse(args: &[&str]) -> Option<Command> {
             }))
         }
         ["calls", "retime", recorder, rest @ ..] => {
-            let found = flags(rest, &[], &["--confirm", "--names"], &["--undo"])?;
+            let found = flags(
+                rest,
+                &[],
+                &["--confirm", "--names", "--from", "--until"],
+                &["--undo"],
+            )?;
             let undo = found.contains_key("--undo");
             if undo && found.contains_key("--names") {
                 return None;
             }
+            let day = |flag| {
+                found
+                    .get(flag)
+                    .map(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            };
+            let days = match (day("--from"), day("--until")) {
+                (None, None) => None,
+                (Some(Some(from)), Some(Some(until))) if !undo => Some((from, until)),
+                _ => return None,
+            };
             let names_end = match found.get("--names") {
                 None => false,
                 Some(&"end") => true,
@@ -1043,6 +1060,7 @@ fn parse(args: &[&str]) -> Option<Command> {
             };
             Some(Command::Data(Data::Retime {
                 recorder: recorder.to_string(),
+                days,
                 names_end,
                 undo,
                 confirm: found.get("--confirm").map(|c| c.to_string()),
@@ -2855,6 +2873,7 @@ async fn data_command(command: Data) -> CommandResult {
         }
         Data::Retime {
             recorder,
+            days,
             names_end,
             undo,
             confirm,
@@ -2883,7 +2902,7 @@ async fn data_command(command: Data) -> CommandResult {
                     );
                 }
                 let zone = settings::load(&mut conn).await?.time_zone;
-                let preview = scannerpulse::retime::preview(&mut conn, id, zone).await?;
+                let preview = scannerpulse::retime::preview(&mut conn, id, zone, days).await?;
                 let range = match (preview.first_day, preview.last_day) {
                     (Some(first), Some(last)) => format!(" ({first} to {last})"),
                     _ => String::new(),
@@ -2911,7 +2930,7 @@ async fn data_command(command: Data) -> CommandResult {
                     ),
                 )?;
                 let (job, count) =
-                    scannerpulse::retime::start(&mut conn, id, true, &confirm, &by).await?;
+                    scannerpulse::retime::start(&mut conn, id, days, true, &confirm, &by).await?;
                 (job, format!("retime {count} calls"))
             }
         }
@@ -4678,6 +4697,7 @@ mod tests {
         let retime = |names_end, undo, confirm: Option<&str>| {
             Some(Command::Data(Data::Retime {
                 recorder: "live".into(),
+                days: None,
                 names_end,
                 undo,
                 confirm: confirm.map(Into::into),
@@ -4712,6 +4732,69 @@ mod tests {
             None
         );
         assert_eq!(parse(&["calls", "retime"]), None);
+        let day = |d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let ranged = [
+            "calls",
+            "retime",
+            "live",
+            "--names",
+            "end",
+            "--from",
+            "2026-11-01",
+            "--until",
+            "2026-11-22",
+        ];
+        assert_eq!(
+            parse(&ranged),
+            Some(Command::Data(Data::Retime {
+                recorder: "live".into(),
+                days: Some((day("2026-11-01"), day("2026-11-22"))),
+                names_end: true,
+                undo: false,
+                confirm: None,
+            }))
+        );
+        // both ends or neither; real dates; not with --undo
+        assert_eq!(parse(&ranged[..7]), None);
+        assert_eq!(
+            parse(&[
+                "calls",
+                "retime",
+                "live",
+                "--names",
+                "end",
+                "--until",
+                "2026-11-22"
+            ]),
+            None
+        );
+        assert_eq!(
+            parse(&[
+                "calls",
+                "retime",
+                "live",
+                "--names",
+                "end",
+                "--from",
+                "2026-11-31",
+                "--until",
+                "2026-12-01"
+            ]),
+            None
+        );
+        assert_eq!(
+            parse(&[
+                "calls",
+                "retime",
+                "live",
+                "--undo",
+                "--from",
+                "2026-11-01",
+                "--until",
+                "2026-11-22"
+            ]),
+            None
+        );
     }
 
     #[test]

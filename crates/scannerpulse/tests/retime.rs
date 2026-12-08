@@ -119,7 +119,9 @@ async fn the_sql_reads_names_as_the_reader_does(pool: PgPool) {
         let later = at + chrono::Duration::seconds(1);
         common::insert_call(&pool, places, &format!("off/{name}"), later, 1000, false).await;
         read_names += read.is_some() as i64;
-        let p = retime::preview(&mut conn, places.1, zone).await.unwrap();
+        let p = retime::preview(&mut conn, places.1, zone, None)
+            .await
+            .unwrap();
         assert_eq!((p.moves, p.left), (read_names, read_names), "{name}");
     }
     drop(conn);
@@ -136,7 +138,9 @@ async fn the_sql_reads_names_as_the_reader_does(pool: PgPool) {
     )
     .await;
     let mut conn = pool.acquire().await.unwrap();
-    let p = retime::preview(&mut conn, places.1, zone).await.unwrap();
+    let p = retime::preview(&mut conn, places.1, zone, None)
+        .await
+        .unwrap();
     assert_eq!((p.moves, p.left), (read_names, read_names + 1));
 }
 
@@ -196,7 +200,7 @@ async fn the_preview_counts_what_would_move(pool: PgPool) {
     .await;
 
     let mut conn = pool.acquire().await.unwrap();
-    let p = retime::preview(&mut conn, a, chrono_tz::America::Chicago)
+    let p = retime::preview(&mut conn, a, chrono_tz::America::Chicago, None)
         .await
         .unwrap();
     assert_eq!((p.moves, p.left, p.no_length), (1, 1, 1));
@@ -308,7 +312,7 @@ async fn a_run_moves_calls_and_everything_that_refers_to_them(pool: PgPool) {
     .unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
-    let (job, moves) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    let (job, moves) = retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     assert_eq!(moves, 1);
@@ -351,7 +355,7 @@ async fn already_corrected_calls_stay(pool: PgPool) {
     let ((_, source), _) = seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", at, 10000).await;
     let mut conn = pool.acquire().await.unwrap();
     assert!(
-        retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+        retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
             .await
             .is_err()
     );
@@ -364,9 +368,16 @@ async fn names_end_is_required(pool: PgPool) {
     let ((_, source), _) = seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", at, 10000).await;
     let mut conn = pool.acquire().await.unwrap();
     assert!(
-        retime::start(&mut conn, source, false, retime::RETIME_CONFIRM, "ann")
-            .await
-            .is_err()
+        retime::start(
+            &mut conn,
+            source,
+            None,
+            false,
+            retime::RETIME_CONFIRM,
+            "ann"
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -377,7 +388,7 @@ async fn only_the_word_confirms(pool: PgPool) {
     let ((_, source), _) = seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", at, 10000).await;
     let mut conn = pool.acquire().await.unwrap();
     assert!(
-        retime::start(&mut conn, source, true, "yes", "ann")
+        retime::start(&mut conn, source, None, true, "yes", "ann")
             .await
             .is_err()
     );
@@ -394,12 +405,12 @@ async fn a_second_run_finds_nothing(pool: PgPool) {
     let at = Utc.with_ymd_and_hms(2031, 10, 5, 15, 9, 2).unwrap();
     let ((_, source), call) = seeded(&pool, dir.path(), "d/20311005_100902_a.mp3", at, 10000).await;
     let mut conn = pool.acquire().await.unwrap();
-    retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(&pool).await;
     assert!(
-        retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+        retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
             .await
             .is_err()
     );
@@ -436,14 +447,82 @@ async fn both_passes_of_the_repeated_hour_move(pool: PgPool) {
     )
     .await;
     let mut conn = pool.acquire().await.unwrap();
-    let (_, moves) = retime::start(&mut conn, places.1, true, retime::RETIME_CONFIRM, "ann")
-        .await
-        .unwrap();
+    let (_, moves) = retime::start(
+        &mut conn,
+        places.1,
+        None,
+        true,
+        retime::RETIME_CONFIRM,
+        "ann",
+    )
+    .await
+    .unwrap();
     assert_eq!(moves, 2);
     run_jobs(&pool).await;
     let ten = chrono::Duration::seconds(10);
     assert_eq!(started(&pool, a).await, first - ten);
     assert_eq!(started(&pool, b).await, second - ten);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_run_kept_to_days_moves_only_their_calls(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    chicago(&pool).await;
+    let places = common::seed_places(&pool, dir.path(), dir.path()).await;
+    // local midnight 2031-10-05 is 05:00Z (CDT); the two inside open and close the day
+    let mut calls = Vec::new();
+    for (name, at, inside) in [
+        ("d/20311004_235950_a.mp3", (10, 5, 4, 59, 50), false),
+        ("d/20311005_000005_b.mp3", (10, 5, 5, 0, 5), true),
+        ("d/20311005_235955_c.mp3", (10, 6, 4, 59, 55), true),
+        ("d/20311006_000010_d.mp3", (10, 6, 5, 0, 10), false),
+    ] {
+        let at = Utc
+            .with_ymd_and_hms(2031, at.0, at.1, at.2, at.3, at.4)
+            .unwrap();
+        let (call, _) = common::insert_call(&pool, places, name, at, 3000, false).await;
+        calls.push((call, at, inside));
+    }
+    let day = chrono::NaiveDate::from_ymd_opt(2031, 10, 5).unwrap();
+    let days = Some((day, day));
+    let mut conn = pool.acquire().await.unwrap();
+    let zone = chrono_tz::America::Chicago;
+    let p = retime::preview(&mut conn, places.1, zone, days)
+        .await
+        .unwrap();
+    assert_eq!(
+        (p.moves, p.first_day, p.last_day),
+        (2, Some(day), Some(day))
+    );
+    assert_eq!(p.sample.len(), 2);
+    let next = day.succ_opt().unwrap();
+    assert!(
+        retime::preview(&mut conn, places.1, zone, Some((next, day)))
+            .await
+            .is_err()
+    );
+
+    let (_, moves) = retime::start(
+        &mut conn,
+        places.1,
+        days,
+        true,
+        retime::RETIME_CONFIRM,
+        "ann",
+    )
+    .await
+    .unwrap();
+    assert_eq!(moves, 2);
+    run_jobs(&pool).await;
+    for (call, at, inside) in calls {
+        let want = if inside {
+            at - chrono::Duration::seconds(3)
+        } else {
+            at
+        };
+        assert_eq!(started(&pool, call).await, want, "call {call}");
+    }
+    assert_eq!(retimed(&pool).await, 2);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -468,7 +547,7 @@ async fn a_call_moves_into_the_previous_month(pool: PgPool) {
     .await
     .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(&pool).await;
@@ -508,7 +587,7 @@ async fn a_broken_step_changes_nothing(pool: PgPool) {
         .await
         .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    let (job, _) = retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(&pool).await;
@@ -538,9 +617,16 @@ async fn a_stopped_run_resumes_where_it_was(pool: PgPool) {
         .await;
     }
     let mut conn = pool.acquire().await.unwrap();
-    let (job, _) = retime::start(&mut conn, places.1, true, retime::RETIME_CONFIRM, "ann")
-        .await
-        .unwrap();
+    let (job, _) = retime::start(
+        &mut conn,
+        places.1,
+        None,
+        true,
+        retime::RETIME_CONFIRM,
+        "ann",
+    )
+    .await
+    .unwrap();
     let context = scannerpulse::jobs::Context::new(None);
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
@@ -552,9 +638,16 @@ async fn a_stopped_run_resumes_where_it_was(pool: PgPool) {
     assert_eq!(job_end(&pool, job).await.0, "stopped");
     assert_eq!(retimed(&pool).await, 1);
 
-    let (_, moves) = retime::start(&mut conn, places.1, true, retime::RETIME_CONFIRM, "ann")
-        .await
-        .unwrap();
+    let (_, moves) = retime::start(
+        &mut conn,
+        places.1,
+        None,
+        true,
+        retime::RETIME_CONFIRM,
+        "ann",
+    )
+    .await
+    .unwrap();
     assert_eq!(moves, 2);
     run_jobs(&pool).await;
     assert_eq!(retimed(&pool).await, 3);
@@ -582,7 +675,7 @@ async fn a_move_that_would_collide_is_skipped(pool: PgPool) {
     )
     .await;
     let mut conn = pool.acquire().await.unwrap();
-    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    let (job, _) = retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(&pool).await;
@@ -617,7 +710,7 @@ async fn a_call_the_update_misses_fails_the_day(pool: PgPool) {
     .await
     .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    let (job, _) = retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(&pool).await;
@@ -631,7 +724,7 @@ async fn a_call_the_update_misses_fails_the_day(pool: PgPool) {
 /// Runs a retime over `source` to its end.
 async fn run(pool: &PgPool, source: i16) {
     let mut conn = pool.acquire().await.unwrap();
-    let (job, _) = retime::start(&mut conn, source, true, retime::RETIME_CONFIRM, "ann")
+    let (job, _) = retime::start(&mut conn, source, None, true, retime::RETIME_CONFIRM, "ann")
         .await
         .unwrap();
     run_jobs(pool).await;
@@ -839,6 +932,6 @@ async fn a_zone_the_database_does_not_know_is_refused(pool: PgPool) {
     );
     let error = retime::check_zone(&mut conn, zone).await.unwrap_err();
     assert_eq!(error.to_string(), message);
-    let error = retime::preview(&mut conn, 1, zone).await.unwrap_err();
+    let error = retime::preview(&mut conn, 1, zone, None).await.unwrap_err();
     assert_eq!(error.to_string(), message);
 }

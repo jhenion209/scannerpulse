@@ -59,6 +59,20 @@ fn calls(more: &str) -> String {
     CALLS.replace("MORE", more)
 }
 
+/// Local days, first and last included, that a run is kept to.
+pub type Days = Option<(NaiveDate, NaiveDate)>;
+
+/// `calls`, kept to `days` when given: their bounds are `$3` and `$4`.
+fn calls_in(days: Days, more: &str) -> String {
+    match days {
+        Some(_) => calls(&format!(
+            "AND c.started_at >= ($3::date::timestamp AT TIME ZONE $2) \
+             AND c.started_at < (($4::date + 1)::timestamp AT TIME ZONE $2) {more}"
+        )),
+        None => calls(more),
+    }
+}
+
 /// Refuses a zone the database does not know: chrono-tz accepts legacy
 /// names (`US/Central`) that a Postgres without them rejects mid-query.
 pub async fn check_zone(conn: &mut PgConnection, zone: Tz) -> Result<(), JobError> {
@@ -80,17 +94,20 @@ pub async fn preview(
     conn: &mut PgConnection,
     source: i16,
     zone: Tz,
+    days: Days,
 ) -> Result<RetimePreview, JobError> {
-    let (moves, left, no_length, first_day, last_day) = tally(&mut *conn, source, zone).await?;
-    let sample = sqlx::query_as(&format!(
+    let (moves, left, no_length, first_day, last_day) =
+        tally(&mut *conn, source, zone, days).await?;
+    let sql = format!(
         "SELECT k.id, k.started_at, k.started_at - k.duration_ms * interval '1 millisecond' {} \
          WHERE k.duration_ms > 0 AND k.matched ORDER BY k.started_at, k.id LIMIT 5",
-        calls("")
-    ))
-    .bind(source)
-    .bind(zone.name())
-    .fetch_all(&mut *conn)
-    .await?;
+        calls_in(days, "")
+    );
+    let mut query = sqlx::query_as(&sql).bind(source).bind(zone.name());
+    if let Some((first, last)) = days {
+        query = query.bind(first).bind(last);
+    }
+    let sample = query.fetch_all(&mut *conn).await?;
     Ok(RetimePreview {
         moves,
         left,
@@ -106,26 +123,37 @@ async fn tally(
     conn: &mut PgConnection,
     source: i16,
     zone: Tz,
+    days: Days,
 ) -> Result<(i64, i64, i64, Option<NaiveDate>, Option<NaiveDate>), JobError> {
     check_zone(&mut *conn, zone).await?;
+    if let Some((first, last)) = days
+        && first > last
+    {
+        return Err(JobError::Refused(format!(
+            "the first day {first} is after the last day {last}"
+        )));
+    }
     let (moves, left, no_length, first_day, last_day): (
         i64,
         i64,
         i64,
         Option<NaiveDate>,
         Option<NaiveDate>,
-    ) = sqlx::query_as(&format!(
-        "SELECT count(*) FILTER (WHERE k.duration_ms > 0 AND k.matched), \
+    ) = {
+        let sql = format!(
+            "SELECT count(*) FILTER (WHERE k.duration_ms > 0 AND k.matched), \
                 count(*) FILTER (WHERE k.duration_ms > 0 AND NOT k.matched AND {NAMED}), \
                 count(*) FILTER (WHERE coalesce(k.duration_ms, 0) <= 0 AND k.matched), \
                 min((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND k.matched), \
                 max((k.started_at AT TIME ZONE $2)::date) FILTER (WHERE k.duration_ms > 0 AND k.matched) {}",
-        calls("OFFSET 0")
-    ))
-    .bind(source)
-    .bind(zone.name())
-    .fetch_one(&mut *conn)
-    .await?;
+            calls_in(days, "OFFSET 0")
+        );
+        let mut query = sqlx::query_as(&sql).bind(source).bind(zone.name());
+        if let Some((first, last)) = days {
+            query = query.bind(first).bind(last);
+        }
+        query.fetch_one(&mut *conn).await?
+    };
     Ok((moves, left, no_length, first_day, last_day))
 }
 
@@ -134,10 +162,12 @@ pub const RETIME_CONFIRM: &str = "retime";
 
 /// Adds a job that moves `source`'s calls stored at their name's time back
 /// by their length, once the owner states that its names gave end times and
-/// types [`RETIME_CONFIRM`]. Returns its id and the number of calls.
+/// types [`RETIME_CONFIRM`]; only on the local `days` when given. Returns its
+/// id and the number of calls.
 pub async fn start(
     conn: &mut PgConnection,
     source: i16,
+    days: Days,
     names_end: bool,
     confirm: &str,
     started_by: &str,
@@ -156,7 +186,7 @@ pub async fn start(
         .await
         .map_err(crate::jobs::from_settings)?
         .time_zone;
-    let (moves, _, _, first_day, last_day) = tally(&mut *conn, source, zone).await?;
+    let (moves, _, _, first_day, last_day) = tally(&mut *conn, source, zone, days).await?;
     let (Some(first), Some(last)) = (first_day, last_day) else {
         return Err(JobError::Refused(
             "no call of this recorder is stored at its file name's time".into(),
