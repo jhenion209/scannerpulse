@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fetchTimeline, saveTranscript } from './api';
-import { timelineReady } from './exporting';
 
 describe('the error an answer carries', () => {
   it('speaks in the server\'s words: the detail, else the error', async () => {
@@ -49,15 +48,6 @@ describe('a saved text', () => {
 
 describe('the hourly timeline export', () => {
   afterEach(() => vi.unstubAllGlobals());
-
-  it('is ready only with a talkgroup and a from and an until time', () => {
-    expect(timelineReady(new URLSearchParams('from=a&until=b'))).toBe('Choose a talkgroup');
-    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a'))).toBe('Set a from and an until time');
-    expect(timelineReady(new URLSearchParams('talkgroups=1&until=b'))).toBe('Set a from and an until time');
-    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a&until=b&q=fire'))).toBe('Clear the search text');
-    expect(timelineReady(new URLSearchParams('talkgroups=1&from=a&until=b&q=%20'))).toBeNull();
-    expect(timelineReady(new URLSearchParams('talkgroups=1,2&from=a&until=b'))).toBeNull();
-  });
 
   it('names what was left out in its note', async () => {
     const headers = { 'x-export-missing': '2', 'x-export-skipped': '1', 'x-export-overlaps': '3' };

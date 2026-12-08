@@ -87,7 +87,7 @@ fn hour_stem(hour: &Hour, zone: Tz) -> String {
 /// talkgroup-hours. `X-Export-Missing`, `X-Export-Skipped` and
 /// `X-Export-Overlaps` sum what [`timeline::Track`] counts.
 pub async fn export(
-    // admins only until the listening page signs people in: an export is
+    // super admins only, from the admin page: an export is
     // hundreds of MB, two at a time
     _: Admin,
     State(state): State<AppState>,
