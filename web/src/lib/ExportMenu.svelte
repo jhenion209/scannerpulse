@@ -93,6 +93,9 @@
     }
   }
 
+  // shortcut: hidden, as the server lets only admins export it; show it again once this page signs people in
+  const TIMELINE = false;
+
   // The hourly timeline needs talkgroups and a range: one mp3 per talkgroup per hour.
   async function timeline() {
     busy = true;
@@ -118,9 +121,11 @@
     <button type="button" disabled={busy || nothing} onclick={() => { close(); audio(); }}>
       Call audio — {selecting ? `${chosenCount} selected` : 'every match'}
     </button>
-    {@const unready = timelineReady(params())}
-    <button type="button" disabled={busy || unready !== null} onclick={() => { close(); timeline(); }}>Hourly timeline (zip)</button>
-    {#if unready}<p class="hint">{unready}</p>{/if}
+    {#if TIMELINE}
+      {@const unready = timelineReady(params())}
+      <button type="button" disabled={busy || unready !== null} onclick={() => { close(); timeline(); }}>Hourly timeline (zip)</button>
+      {#if unready}<p class="hint">{unready}</p>{/if}
+    {/if}
     <p class="hint">PDF opens the print dialog: choose “Save as PDF”.</p>
   {/snippet}
 </Dropdown>

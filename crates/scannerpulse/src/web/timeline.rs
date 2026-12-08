@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 
 use super::audio::{ExportPart, attachment, export_name, time_zone};
+use super::auth::Admin;
 use super::calls::ListParams;
 use super::{ApiError, AppState};
 use crate::timeline::{self, Call, Hour};
@@ -86,6 +87,9 @@ fn hour_stem(hour: &Hour, zone: Tz) -> String {
 /// talkgroup-hours. `X-Export-Missing`, `X-Export-Skipped` and
 /// `X-Export-Overlaps` sum what [`timeline::Track`] counts.
 pub async fn export(
+    // admins only until the listening page signs people in: an export is
+    // hundreds of MB, two at a time
+    _: Admin,
     State(state): State<AppState>,
     Json(params): Json<ListParams>,
 ) -> Result<Response, ApiError> {

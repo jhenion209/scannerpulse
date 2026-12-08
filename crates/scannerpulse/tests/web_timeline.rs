@@ -14,11 +14,19 @@ fn at(hour: u32, minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2031, 3, 1, hour, minute, 0).unwrap()
 }
 
+/// Sends `request` as a signed-in admin.
 async fn send(
     pool: &PgPool,
-    request: Request<Body>,
+    mut request: Request<Body>,
 ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let app = web::router(AppState::new(pool.clone()));
+    let mut conn = pool.acquire().await.unwrap();
+    // the first send adds the account; later ones find it there
+    let _ = scannerpulse::accounts::add(&mut conn, "ann", "correct horse battery").await;
+    let (cookie, csrf) = common::sign_in(&app, "ann", "correct horse battery").await;
+    let headers = request.headers_mut();
+    headers.insert("cookie", cookie.parse().unwrap());
+    headers.insert("x-csrf-token", csrf.parse().unwrap());
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
@@ -31,6 +39,16 @@ fn post(json: serde_json::Value) -> Request<Body> {
         .header("content-type", "application/json")
         .body(Body::from(json.to_string()))
         .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_timeline_is_for_admins(pool: PgPool) {
+    let app = web::router(AppState::new(pool.clone()));
+    let response = app
+        .oneshot(post(serde_json::json!({"talkgroups": [1]})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// The zip's entries, in order, read back from the stored zip.
