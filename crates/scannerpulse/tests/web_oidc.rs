@@ -433,7 +433,7 @@ fn a_token_is_trusted_only_when_every_check_passes() {
             ..Header::new(Algorithm::HS256)
         },
         &good,
-        &EncodingKey::from_secret(b"guessable"),
+        &EncodingKey::from_secret(b"guessable").unwrap(),
     )
     .unwrap();
     assert!(oidc::verify(&hs, &keys, &p, "n1").is_err());
