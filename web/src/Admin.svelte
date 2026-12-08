@@ -22,13 +22,14 @@
   import { startStatus } from './lib/status.svelte';
   import Logo from './lib/Logo.svelte';
   import ThemeSwitch from './lib/ThemeSwitch.svelte';
+  import TimelineArea from './lib/admin/TimelineArea.svelte';
   import TranscriptionArea from './lib/admin/TranscriptionArea.svelte';
   import UpdatesArea from './lib/admin/UpdatesArea.svelte';
   import ViewersArea from './lib/admin/ViewersArea.svelte';
   import { followWaiting, waiting } from './lib/admin/waiting.svelte';
 
   // Each area of the side menu, by its id.
-  const PAGES: Record<AreaId, Component> = { status: StatusArea, layout: LayoutArea, updates: UpdatesArea, machine: MachineArea, maintenance: MaintenanceArea, transcription: TranscriptionArea, reports: ReportsArea, data: DataArea, recorders: RecordersArea, storage: StorageArea, accounts: AccountsArea, settings: SettingsArea,
+  const PAGES: Record<AreaId, Component> = { status: StatusArea, layout: LayoutArea, updates: UpdatesArea, machine: MachineArea, maintenance: MaintenanceArea, transcription: TranscriptionArea, reports: ReportsArea, data: DataArea, timeline: TimelineArea, recorders: RecordersArea, storage: StorageArea, accounts: AccountsArea, settings: SettingsArea,
     favorites: FavoritesArea, viewers: ViewersArea, jobs: JobsArea };
 
   const prefs = $state(loadPrefs());

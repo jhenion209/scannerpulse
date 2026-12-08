@@ -138,10 +138,13 @@ export async function fetchExcel(query: URLSearchParams): Promise<Download> {
 }
 
 /** The hourly timeline of the filter's talkgroups: a zip of one mp3 per talkgroup per hour. */
-export async function fetchTimeline(body: Record<string, unknown>): Promise<Download> {
+export async function fetchTimeline(body: Record<string, unknown>, csrf?: string): Promise<Download> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  // Only admins may export a timeline: their session's token comes with it.
+  if (csrf) headers['x-csrf-token'] = csrf;
   const response = await fetch('/api/export/timeline', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
   if (!response.ok) throw await apiError(response);

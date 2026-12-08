@@ -256,6 +256,8 @@ test('a long talkgroup name does not widen the Transcription or Data forms at 36
 
 for (const [theme, width] of [['light', 1280], ['dark', 360]] as const) {
   test(`no accessibility fault signing in or in any area in the ${theme} theme at ${width} px`, async ({ page }) => {
+    // One axe scan per area: slow on a small machine.
+    test.slow();
     await page.setViewportSize({ width, height: 800 });
     await page.addInitScript((t) => localStorage.setItem('scannerpulse.theme', t), theme);
     const axe = async (where: string) => {
