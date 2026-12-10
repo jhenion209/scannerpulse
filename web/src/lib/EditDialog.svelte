@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { MAX_TEXT, textProblem } from './actions';
-  import { saveTranscript, type Call } from './api';
+  import { editStartText, MAX_TEXT, textProblem } from './actions';
+  import { fetchCall, saveTranscript, type Call } from './api';
   import { callTime } from './format';
   import { siteZone } from './status.svelte';
 
@@ -15,19 +15,29 @@
   let text = $state('');
   let refusal = $state<string | null>(null);
   let saving = $state(false);
+  // The box waits, empty, for the call's details: an evaluation call must
+  // never show the machine's text, even for a moment.
+  let loading = $state(false);
   const problem = $derived(textProblem(text));
 
   $effect(() => {
     if (call) {
-      text = call.transcript ?? '';
+      const id = call.id;
+      text = '';
       refusal = null;
+      loading = true;
+      fetchCall(id)
+        .then((detail) => { if (call?.id === id) text = editStartText(detail); })
+        // Details unreachable: the box stays empty, which is safe for every call.
+        .catch(() => {})
+        .finally(() => { if (call?.id === id) loading = false; });
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) dialog.close();
   });
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!call || problem || saving) return;
+    if (!call || problem || saving || loading) return;
     saving = true;
     try {
       const saved = await saveTranscript(call.id, text);
@@ -50,13 +60,13 @@
       <p class="about">{call.talkgroup_name ?? call.talkgroup} · {callTime(call.started_at, new Date(0), siteZone())}</p>
     {/if}
     <label for="edit-text">Text</label>
-    <textarea id="edit-text" bind:value={text} rows="7" maxlength={MAX_TEXT} aria-describedby="edit-count"></textarea>
+    <textarea id="edit-text" bind:value={text} rows="7" maxlength={MAX_TEXT} aria-describedby="edit-count" disabled={loading} aria-busy={loading}></textarea>
     <p id="edit-count" class="count">{[...text].length} / {MAX_TEXT}</p>
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if refusal}<p class="problem" role="alert">The text was not saved: {refusal}</p>{/if}
     <div class="buttons">
       <button type="button" onclick={() => dialog.close()}>Cancel</button>
-      <button type="submit" class="primary" disabled={!!problem || saving}>{saving ? 'Saving…' : 'Save'}</button>
+      <button type="submit" class="primary" disabled={!!problem || saving || loading}>{saving ? 'Saving…' : 'Save'}</button>
     </div>
   </form>
 </dialog>
