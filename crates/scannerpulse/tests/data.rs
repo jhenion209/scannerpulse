@@ -660,8 +660,9 @@ async fn a_name_too_long_for_a_file_name_is_refused(pool: PgPool) {
     .await;
 
     let mut conn = pool.acquire().await.unwrap();
-    // 200 characters, 400 bytes: the name rules take it, the file system not.
-    let long = "é".repeat(200);
+    // 200 characters: the name rules take it, the file system not. Each is 4
+    // bytes and 2 UTF-16 units, past 255 on Linux (bytes) and macOS (units).
+    let long = "𝄞".repeat(200);
     talkgroups::rename(&mut conn, talkgroup, &long)
         .await
         .unwrap();
