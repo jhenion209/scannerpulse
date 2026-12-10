@@ -15,6 +15,15 @@ export function textProblem(text: string): string | null {
   return null;
 }
 
+/** The text the edit box opens with. A call in an evaluation set opens
+ * empty unless a person's text is already there: a box prefilled with the
+ * machine's text pulls the person's text toward it, and the set's scores
+ * with it. */
+export function editStartText(detail: { transcript: string | null; origin: string | null; in_eval_set: boolean }): string {
+  if (detail.in_eval_set && detail.origin !== 'human') return '';
+  return detail.transcript ?? '';
+}
+
 /** The address of a call's own page. */
 export const shareUrl = (origin: string, id: number) => `${origin}/calls/${id}`;
 

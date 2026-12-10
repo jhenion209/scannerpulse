@@ -46,6 +46,8 @@ export interface Favorite {
 export interface CallDetail extends Call {
   file: string;
   labeled: boolean;
+  /** In an evaluation set: the edit box opens empty. */
+  in_eval_set: boolean;
 }
 
 /** `/api/status`: what the top bar's chips show. */

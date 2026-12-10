@@ -351,6 +351,26 @@ test('a call\'s text is edited in a dialog, checked as the server checks it, and
   await expect(rows(page).nth(2).locator('td.c-text')).toContainText(text);
 });
 
+test('the edit box opens with the machine\'s text, but empty for a call in an evaluation set', async ({ page }) => {
+  await page.goto('/');
+  let tr = await actionsOf(page, 2);
+  const id = await tr.getAttribute('data-id');
+  const detail = await page.evaluate((id) => fetch(`/api/calls/${id}`).then((r) => r.json()), id);
+  expect(detail.transcript).toBeTruthy();
+  await tr.getByRole('button', { name: 'Edit text' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit the text' });
+  await expect(dialog.getByLabel('Text')).toHaveValue(detail.transcript);
+  await page.keyboard.press('Escape');
+  await page.route(`**/api/calls/${id}`, async (route) => {
+    const detail = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...detail, origin: 'machine', in_eval_set: true } });
+  });
+  tr = await actionsOf(page, 2);
+  await tr.getByRole('button', { name: 'Edit text' }).click();
+  await expect(dialog.getByLabel('Text')).toBeEnabled();
+  await expect(dialog.getByLabel('Text')).toHaveValue('');
+});
+
 test('a refused save shows the server\'s own words and keeps the dialog open', async ({ page }) => {
   await page.route('**/api/calls/*/transcript', (route) =>
     route.fulfill({

@@ -18,6 +18,7 @@ async fn a_call_shows_its_details_and_whether_a_person_labeled_it(pool: PgPool) 
     assert_eq!(detail["transcript"], "engine five");
     assert_eq!(detail["origin"], "machine");
     assert_eq!(detail["labeled"], false);
+    assert_eq!(detail["in_eval_set"], false);
     assert!(detail["file"].as_str().unwrap().ends_with(".mp3"));
     assert!(!detail["file"].as_str().unwrap().contains('/'));
     sqlx::query(
@@ -30,6 +31,14 @@ async fn a_call_shows_its_details_and_whether_a_person_labeled_it(pool: PgPool) 
     .unwrap();
     let (_, again) = get(&pool, &format!("/api/calls/{id}")).await;
     assert_eq!(again["labeled"], true);
+    sqlx::query("INSERT INTO eval_calls (set_name, call_id, started_at, drawn_at) VALUES ('s1', $1, $2, now())")
+        .bind(id)
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, drawn) = get(&pool, &format!("/api/calls/{id}")).await;
+    assert_eq!(drawn["in_eval_set"], true);
     assert_eq!(
         get(&pool, "/api/calls/999999").await.0,
         StatusCode::NOT_FOUND

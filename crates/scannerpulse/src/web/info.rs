@@ -44,6 +44,9 @@ pub struct CallDetail {
     pub origin: Option<String>,
     /// A person has saved a text for this call.
     pub labeled: bool,
+    /// The call is in an evaluation set: its edit box opens empty, so the
+    /// person's text does not lean toward the machine's.
+    pub in_eval_set: bool,
 }
 
 pub async fn call(
@@ -56,7 +59,9 @@ pub async fn call(
                 c.radio_alias, regexp_replace(c.rel_path, '^.*/', '') AS file, \
                 tr.text AS transcript, tr.origin, \
                 EXISTS (SELECT 1 FROM transcript_labels l \
-                        WHERE l.call_id = c.id AND l.started_at = c.started_at) AS labeled \
+                        WHERE l.call_id = c.id AND l.started_at = c.started_at) AS labeled, \
+                EXISTS (SELECT 1 FROM eval_calls e \
+                        WHERE e.call_id = c.id AND e.started_at = c.started_at) AS in_eval_set \
          FROM calls c \
          LEFT JOIN talkgroups t ON t.id = c.talkgroup_id \
          LEFT JOIN systems s ON s.id = t.system_id \

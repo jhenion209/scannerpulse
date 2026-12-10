@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TEXT, sharedCallId, shareUrl, textProblem } from './actions';
+import { editStartText, MAX_TEXT, sharedCallId, shareUrl, textProblem } from './actions';
 
 describe('editing a call\'s text', () => {
   it('accepts plain text with new lines, up to 4,000 characters', () => {
@@ -27,5 +27,20 @@ describe('sharing a call', () => {
     expect(sharedCallId('/calls/abc')).toBeNull();
     expect(sharedCallId('/calls/99999999999999999999')).toBeNull();
     expect(sharedCallId('/admin/calls/7')).toBeNull();
+  });
+});
+
+describe('the text the edit box opens with', () => {
+  it('is the machine\'s text for a call outside the evaluation sets', () => {
+    expect(editStartText({ transcript: 'engine five', origin: 'machine', in_eval_set: false })).toBe('engine five');
+    expect(editStartText({ transcript: null, origin: null, in_eval_set: false })).toBe('');
+  });
+
+  it('is empty for an evaluation call the machine transcribed', () => {
+    expect(editStartText({ transcript: 'engine five', origin: 'machine', in_eval_set: true })).toBe('');
+  });
+
+  it('is the person\'s text for an evaluation call a person already corrected', () => {
+    expect(editStartText({ transcript: 'engine nine', origin: 'human', in_eval_set: true })).toBe('engine nine');
   });
 });
