@@ -208,6 +208,10 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
     tx.commit().await?;
     drop(conn);
     let zone = super::audio::time_zone(&state).await?;
+    let notice: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notice.text'")
+            .fetch_optional(&state.pool)
+            .await?;
     Ok(Json(json!({
         "maintenance": flag("maintenance.enabled").await?,
         "transcription": flag("transcription.enabled").await?,
@@ -218,6 +222,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
         "newest_call": newest_call,
         "server_time": server_time,
         "time_zone": zone.name(),
+        "notice": notice.as_ref().and_then(Value::as_str),
     })))
 }
 

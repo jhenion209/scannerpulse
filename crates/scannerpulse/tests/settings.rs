@@ -341,6 +341,28 @@ fn a_setting_no_part_reads_is_refused() {
 }
 
 #[test]
+fn the_notice_is_text_of_one_to_500_bytes() {
+    assert!(!refused(
+        "notice.text",
+        Some(json!("Sign-in is coming")),
+        &[]
+    ));
+    assert!(!refused("notice.text", None, &[]));
+    assert!(refused("notice.text", Some(json!("  ")), &[]));
+    assert!(refused("notice.text", Some(json!(true)), &[]));
+    assert!(refused(
+        "notice.text",
+        Some(json!("x".repeat(settings::NOTICE_MAX + 1))),
+        &[]
+    ));
+    assert!(!refused(
+        "notice.text",
+        Some(json!("x".repeat(settings::NOTICE_MAX))),
+        &[]
+    ));
+}
+
+#[test]
 fn ingest_settings_are_checked_together() {
     let zone = [("time_zone", json!("America/Chicago"))];
     assert!(refused("time_zone", Some(json!("Mars/Olympus")), &[]));

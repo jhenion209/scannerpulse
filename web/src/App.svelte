@@ -27,6 +27,7 @@
   import { loadPrefs, resetPref, savePref } from './lib/prefs';
   import { noteCall, siteZone, startStatus } from './lib/status.svelte';
   import TopBar from './lib/TopBar.svelte';
+  import SiteNotice from './lib/SiteNotice.svelte';
 
   const prefs = $state(loadPrefs());
   const fromUrl = new URLSearchParams(location.search);
@@ -313,6 +314,7 @@
 <div class="shell" class:rail-closed={!prefs.railOpen} class:menu-open={menuOpen} class:print-chosen={printChosen}>
   <TopBar railOpen={narrow.current ? menuOpen : prefs.railOpen} words={linkWords} bind:theme={prefs.theme}
     ontoggle={toggleRail} onsearch={openSearch} />
+  <SiteNotice />
   <!-- Outside the scrolling list, over the search panel: seen wherever the list is. -->
   <p class="notice" role="status">{notice.text ?? ''}</p>
   <aside class="rail" id="filters" aria-label="Filters">
@@ -360,7 +362,7 @@
 <style>
   .shell {
     display: grid; height: 100vh; height: 100dvh;
-    grid-template: 'bar bar' auto 'rail list' 1fr 'player player' auto / 16rem 1fr;
+    grid-template: 'bar bar' auto 'banner banner' auto 'rail list' 1fr 'player player' auto / 16rem 1fr;
   }
   .shell.rail-closed { grid-template-columns: 0 1fr; }
   .shell.rail-closed .rail { display: none; }
@@ -394,7 +396,7 @@
     :global(.calls tr.selected td) { background: none !important; }
   }
   @media (max-width: 760px) {
-    .shell, .shell.rail-closed { grid-template: 'bar' auto 'list' 1fr 'player' auto / 1fr; }
+    .shell, .shell.rail-closed { grid-template: 'bar' auto 'banner' auto 'list' 1fr 'player' auto / 1fr; }
     .rail, .shell.rail-closed .rail { display: none; }
     .list { margin-left: var(--safe-left); }
     .shell.menu-open .rail {
