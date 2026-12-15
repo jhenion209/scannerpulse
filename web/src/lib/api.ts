@@ -61,6 +61,8 @@ export interface Status {
   newest_call: string | null;
   server_time: string;
   time_zone: string;
+  /** The site notice (`notice.text`); null when none is set. */
+  notice: string | null;
 }
 
 /** An answer of 400 or more: the server's `{error, detail}`. */

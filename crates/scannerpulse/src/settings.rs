@@ -388,7 +388,8 @@ fn flag(values: &HashMap<String, Value>, key: &'static str) -> Result<bool, Sett
 }
 
 /// The settings that only the web service reads, each with its check.
-pub const WEB_KEYS: [&str; 9] = [
+/// `notice.text` is a line shown above the listeners' page; unset, none.
+pub const WEB_KEYS: [&str; 10] = [
     "maintenance.enabled",
     "auth.password_signin",
     "web.trusted_proxies",
@@ -398,7 +399,11 @@ pub const WEB_KEYS: [&str; 9] = [
     "oidc.client_id",
     "oidc.admin_group",
     "oidc.redirect_url",
+    "notice.text",
 ];
+
+/// The longest `notice.text`, in bytes.
+pub const NOTICE_MAX: usize = 500;
 
 /// The settings every service reads: the syslog server its lines also go
 /// to (`udp://host:port` or `tcp://host:port`; unset, the journal only).
@@ -542,6 +547,9 @@ pub fn check(
         "oidc.client_id" | "oidc.admin_group" => value
             .as_str()
             .is_some_and(|text| !text.trim().is_empty() && text.len() <= 200),
+        "notice.text" => value
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty() && text.len() <= NOTICE_MAX),
         _ => value
             .as_str()
             .is_some_and(|path| path.starts_with('/') && !path.split('/').any(|part| part == "..")),
@@ -557,6 +565,7 @@ pub fn check(
                 "an https:// address (http:// only to this machine), with no query"
             }
             "oidc.client_id" | "oidc.admin_group" => "text of 1 to 200 bytes",
+            "notice.text" => "text of 1 to 500 bytes",
             _ => "an absolute folder path without ..",
         };
         Err(invalid(key, format!("{value} is not {what}")))

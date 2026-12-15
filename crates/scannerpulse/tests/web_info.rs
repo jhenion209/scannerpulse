@@ -118,6 +118,20 @@ async fn the_status_tells_the_banner_what_is_on(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn the_status_carries_the_notice_when_one_is_set(pool: PgPool) {
+    let (_, none) = get(&pool, "/api/status").await;
+    assert!(none["notice"].is_null(), "{none}");
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('notice.text', '\"Sign-in is coming\"')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, set) = get(&pool, "/api/status").await;
+    assert_eq!(set["notice"], "Sign-in is coming");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn the_status_tells_the_chips_the_calls_the_newest_the_time_and_the_queue(pool: PgPool) {
     // Nothing yet: no calls, no newest call, no estimate of the queue's end.
     let (status, empty) = get(&pool, "/api/status").await;

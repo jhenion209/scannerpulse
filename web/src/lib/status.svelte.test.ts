@@ -17,6 +17,7 @@ const good = (over: Partial<Status> = {}): Status => ({
   newest_call: '2031-03-01T12:00:00Z',
   server_time: '2031-03-01T12:00:30Z',
   time_zone: 'UTC',
+  notice: null,
   ...over,
 });
 
