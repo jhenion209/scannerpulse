@@ -316,10 +316,10 @@ pub struct Context {
 pub const FILE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Context {
-    pub fn new(api_key: Option<String>) -> Context {
+    pub fn new(keys: crate::asr::Keys) -> Context {
         Context {
             batch: QUEUE_BATCH,
-            client: crate::asr::Client::new(api_key),
+            client: crate::asr::Client::new(keys),
             file_limit: FILE_LIMIT,
         }
     }
@@ -590,11 +590,19 @@ async fn queue_step(conn: &mut PgConnection, job: &Job, batch: i64) -> sqlx::Res
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AsrRun {
     pub set: String,
+    /// Absent in runs started before Azure: an OpenAI-compatible server.
+    #[serde(default)]
+    pub api: crate::asr::Api,
     pub server: String,
     pub model: String,
     pub prompt: Option<String>,
     pub language: Option<String>,
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// Production's term list, for Azure AI Speech's phrase list.
+    #[serde(default)]
+    pub terms: Vec<String>,
     /// The labeled calls, in order, as the run started.
     pub calls: Vec<i64>,
 }
@@ -614,12 +622,15 @@ struct AsrWork {
 /// Adds a job that runs a candidate over a set's labeled calls, as `asr run`
 /// does; returns its id and the number of calls. The language and the time
 /// limit are production's.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_asr_run(
     conn: &mut PgConnection,
     set: &str,
     server: &str,
     model: &str,
     prompt: Option<String>,
+    api: Option<&str>,
+    locale: Option<&str>,
     started_by: &str,
 ) -> Result<(i64, i64), JobError> {
     let improvement = crate::settings::load_improvement(&mut *conn)
@@ -630,11 +641,7 @@ pub async fn start_asr_run(
             "the improvement module is off (improvement_module.enabled)".into(),
         ));
     }
-    if !crate::settings::server_url_ok(server) {
-        return Err(JobError::Refused(
-            "the server must be an http:// or https:// URL without a user name, password, query or fragment; a key goes in SCANNERPULSE_TRANSCRIPTION_API_KEY".into(),
-        ));
-    }
+    let api = crate::accuracy::candidate_api(server, api, locale).map_err(JobError::Refused)?;
     if model.trim().is_empty() {
         return Err(JobError::Refused("a model is needed".into()));
     }
@@ -649,6 +656,7 @@ pub async fn start_asr_run(
         .map_err(from_settings)?;
     let run = AsrRun {
         set: set.to_string(),
+        api,
         server: server.to_string(),
         model: model.trim().to_string(),
         prompt: prompt.filter(|p| !p.trim().is_empty()),
@@ -656,6 +664,11 @@ pub async fn start_asr_run(
         timeout_secs: production
             .as_ref()
             .map_or(120, |p| p.request_timeout.as_secs()),
+        locale: locale.map(str::to_string),
+        terms: production
+            .as_ref()
+            .map(|p| p.terms.clone())
+            .unwrap_or_default(),
         calls: labeled.iter().map(|call| call.call_id).collect(),
     };
     let params = serde_json::to_value(&run).expect("an AsrRun is plain data");
@@ -713,10 +726,13 @@ async fn asr_step(conn: &mut PgConnection, job: &Job, context: &Context) -> sqlx
         return Ok(more(job.done + 1, total, &work));
     };
     let candidate = accuracy::Candidate {
+        api: run.api,
         server: &run.server,
         model: &run.model,
         language: run.language.as_deref(),
         prompt: run.prompt.as_deref(),
+        locale: run.locale.as_deref(),
+        terms: &run.terms,
         timeout: std::time::Duration::from_secs(run.timeout_secs).min(REQUEST_LIMIT),
     };
     match accuracy::try_one(&context.client, call, &candidate).await {

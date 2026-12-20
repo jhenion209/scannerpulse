@@ -602,3 +602,72 @@ async fn a_stored_setting_no_part_reads_can_be_removed(pool: PgPool) {
     settings::change(&mut conn, "no.such", None).await.unwrap();
     assert!(!settings::all(&pool).await.unwrap().contains_key("no.such"));
 }
+
+#[test]
+fn azure_servers_take_their_api_model_and_locale() {
+    let servers = json!([
+        {"url": "http://asr-1:8000/v1/audio/transcriptions", "weight": 3},
+        {"url": "https://r1.openai.azure.com/openai/v1/audio/transcriptions",
+         "api": "azure-openai", "model": "whisper-1"},
+        {"url": "https://r1.openai.azure.com/openai/deployments/w/audio/transcriptions?api-version=2024-06-01",
+         "api": "azure-openai"},
+        {"url": "https://eastus.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2024-11-15",
+         "api": "azure-speech", "locale": "en-US", "weight": 2},
+    ]);
+    let t = settings::transcription_from_values(&on(&[
+        ("transcription.servers", servers),
+        ("transcription.terms", json!(["Engine 5", " ", "Medic 7"])),
+    ]))
+    .unwrap()
+    .unwrap();
+    use scannerpulse::asr::Api;
+    let apis: Vec<Api> = t.servers.iter().map(|s| s.api).collect();
+    assert_eq!(
+        apis,
+        [
+            Api::Openai,
+            Api::AzureOpenai,
+            Api::AzureOpenai,
+            Api::AzureSpeech
+        ]
+    );
+    assert_eq!(t.servers[0].model_or(&t.model), "model-x");
+    assert_eq!(t.servers[1].model_or(&t.model), "whisper-1");
+    assert_eq!(t.servers[3].locale.as_deref(), Some("en-US"));
+    assert_eq!(t.terms, ["Engine 5", "Medic 7"], "empty terms dropped");
+}
+
+#[test]
+fn only_an_azure_server_takes_a_query_only_a_dated_api_version_and_only_speech_a_locale() {
+    for servers in [
+        json!([{"url": "http://asr-1/v1?api-version=2024-06-01"}]),
+        json!([{"url": "https://r1/t?api-version=2024-06-01&x=1", "api": "azure-openai"}]),
+        json!([{"url": "https://r1/t?api-version=leak-4417", "api": "azure-openai"}]),
+        json!([{"url": "https://r1/t?api-key=leak-4417", "api": "azure-speech"}]),
+        json!([{"url": "https://r1/t", "api": "azure-openai", "locale": "en-US"}]),
+        json!([{"url": "https://r1/t", "api": "azure"}]),
+        json!([{"url": "https://r1/t", "api": 3}]),
+        json!([{"url": "https://r1/t", "model": ""}]),
+        json!([{"url": "https://r1/t", "api": "azure-speech", "locale": 7}]),
+    ] {
+        let values = on(&[("transcription.servers", servers.clone())]);
+        let error = settings::transcription_from_values(&values).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SettingsError::Invalid {
+                    key: "transcription.servers",
+                    ..
+                }
+            ),
+            "{servers}"
+        );
+        assert!(!error.to_string().contains("leak-4417"), "{error}");
+    }
+    for ok in ["2024-11-15", "2025-05-15-preview"] {
+        assert!(settings::server_url_ok_for(
+            &format!("https://r1/t?api-version={ok}"),
+            scannerpulse::asr::Api::AzureSpeech
+        ));
+    }
+}

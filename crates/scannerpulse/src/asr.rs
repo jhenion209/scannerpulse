@@ -1,6 +1,8 @@
-//! One request to an OpenAI-compatible transcription server: a multipart POST
-//! of the audio to its `/v1/audio/transcriptions` URL, which answers with JSON
-//! holding `text`.
+//! One request to a transcription server: a multipart POST of the audio.
+//! Three APIs are spoken: an OpenAI-compatible server (`/v1/audio/transcriptions`,
+//! JSON answer with `text`), Azure OpenAI (the same form, key in `api-key`)
+//! and Azure AI Speech fast transcription (`audio` + `definition` parts, answer
+//! with `combinedPhrases`).
 
 use std::time::Duration;
 
@@ -16,15 +18,111 @@ pub const MAX_ANSWER_BYTES: usize = 1 << 20;
 /// The longest text kept from an answer, cut at a character boundary.
 pub const MAX_TEXT_BYTES: usize = 64 << 10;
 
+/// The API a transcription server speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Api {
+    /// An OpenAI-compatible server such as Speaches; the key, when set, is a
+    /// bearer token.
+    #[default]
+    Openai,
+    /// Azure OpenAI (`.../openai/v1/audio/transcriptions`, model = the
+    /// deployment, or `.../openai/deployments/NAME/audio/transcriptions?api-version=...`);
+    /// the key goes in `api-key`.
+    AzureOpenai,
+    /// Azure AI Speech fast transcription
+    /// (`.../speechtotext/transcriptions:transcribe?api-version=...`); the key
+    /// goes in `Ocp-Apim-Subscription-Key`, the terms are sent as a phrase list.
+    AzureSpeech,
+}
+
+impl Api {
+    /// The name in settings and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Api::Openai => "openai",
+            Api::AzureOpenai => "azure-openai",
+            Api::AzureSpeech => "azure-speech",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Api> {
+        [Api::Openai, Api::AzureOpenai, Api::AzureSpeech]
+            .into_iter()
+            .find(|api| api.name() == name)
+    }
+
+    /// The environment variable that holds this API's key.
+    pub fn key_variable(self) -> &'static str {
+        match self {
+            Api::Openai => "SCANNERPULSE_TRANSCRIPTION_API_KEY",
+            Api::AzureOpenai => "SCANNERPULSE_AZURE_OPENAI_KEY",
+            Api::AzureSpeech => "SCANNERPULSE_AZURE_SPEECH_KEY",
+        }
+    }
+}
+
+/// The keys, one per API, from the environment: keys never go in the
+/// database. Debug never shows them.
+#[derive(Clone, Default)]
+pub struct Keys {
+    pub openai: Option<String>,
+    pub azure_openai: Option<String>,
+    pub azure_speech: Option<String>,
+}
+
+impl Keys {
+    pub fn from_env() -> Keys {
+        let read = |api: Api| {
+            std::env::var(api.key_variable())
+                .ok()
+                .map(|key| key.trim().to_string())
+                .filter(|key| !key.is_empty())
+        };
+        Keys {
+            openai: read(Api::Openai),
+            azure_openai: read(Api::AzureOpenai),
+            azure_speech: read(Api::AzureSpeech),
+        }
+    }
+
+    fn get(&self, api: Api) -> Option<&str> {
+        match api {
+            Api::Openai => self.openai.as_deref(),
+            Api::AzureOpenai => self.azure_openai.as_deref(),
+            Api::AzureSpeech => self.azure_speech.as_deref(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |key: &Option<String>| if key.is_some() { "set" } else { "unset" };
+        f.debug_struct("Keys")
+            .field("openai", &shown(&self.openai))
+            .field("azure_openai", &shown(&self.azure_openai))
+            .field("azure_speech", &shown(&self.azure_speech))
+            .finish()
+    }
+}
+
 /// What one request asks for.
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
+    pub api: Api,
     /// The server's transcription URL, for example
     /// `http://host:8000/v1/audio/transcriptions`.
     pub url: &'a str,
+    /// Not sent to Azure AI Speech.
     pub model: &'a str,
+    /// OpenAI APIs only.
     pub language: Option<&'a str>,
+    /// OpenAI APIs only (the terms are already in it).
     pub prompt: Option<&'a str>,
+    /// Azure AI Speech only: its locale, for example `en-US`.
+    pub locale: Option<&'a str>,
+    /// Azure AI Speech only: sent as the phrase list.
+    pub terms: &'a [String],
     /// The limit on the whole request, the transcription included.
     pub timeout: Duration,
 }
@@ -54,21 +152,20 @@ impl std::fmt::Display for AsrError {
     }
 }
 
-/// Sends the requests. The API key, when the host has one, goes in the
-/// `Authorization` header.
+/// Sends the requests, each with the key of its server's API.
 #[derive(Debug, Clone)]
 pub struct Client {
     http: reqwest::Client,
-    api_key: Option<String>,
+    keys: Keys,
 }
 
 impl Client {
-    pub fn new(api_key: Option<String>) -> Client {
+    pub fn new(keys: Keys) -> Client {
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .unwrap_or_default();
-        Client { http, api_key }
+        Client { http, keys }
     }
 
     /// Transcribes `audio`, the bytes of the file named `file_name`; returns
@@ -83,22 +180,41 @@ impl Client {
             .file_name(file_name.to_string())
             .mime_str("audio/mpeg")
             .map_err(|error| AsrError::Audio(error.to_string()))?;
-        let mut form = Form::new()
-            .text("model", request.model.to_string())
-            .part("file", file);
-        if let Some(language) = request.language {
-            form = form.text("language", language.to_string());
+        let key = self.keys.get(request.api);
+        if key.is_none() && request.api != Api::Openai {
+            return Err(AsrError::Server(format!(
+                "no key: set {}",
+                request.api.key_variable()
+            )));
         }
-        if let Some(prompt) = request.prompt {
-            form = form.text("prompt", prompt.to_string());
-        }
+        let form = match request.api {
+            Api::Openai | Api::AzureOpenai => {
+                let mut form = Form::new()
+                    .text("model", request.model.to_string())
+                    .part("file", file);
+                if let Some(language) = request.language {
+                    form = form.text("language", language.to_string());
+                }
+                if let Some(prompt) = request.prompt {
+                    form = form.text("prompt", prompt.to_string());
+                }
+                form
+            }
+            Api::AzureSpeech => Form::new()
+                .part("audio", file)
+                .text("definition", speech_definition(request).to_string()),
+        };
         let mut post = self
             .http
             .post(request.url)
             .timeout(request.timeout)
             .multipart(form);
-        if let Some(key) = &self.api_key {
-            post = post.bearer_auth(key);
+        if let Some(key) = key {
+            post = match request.api {
+                Api::Openai => post.bearer_auth(key),
+                Api::AzureOpenai => post.header("api-key", key),
+                Api::AzureSpeech => post.header("Ocp-Apim-Subscription-Key", key),
+            };
         }
         let mut answer = post
             .send()
@@ -124,11 +240,12 @@ impl Client {
         }
         let text = serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
-            .and_then(|value| {
-                value
+            .and_then(|value| match request.api {
+                Api::Openai | Api::AzureOpenai => value
                     .get("text")
                     .and_then(|t| t.as_str())
-                    .map(str::to_string)
+                    .map(str::to_string),
+                Api::AzureSpeech => speech_text(&value),
             })
             .ok_or_else(|| {
                 AsrError::Server(format!("an answer without text: {}", excerpt(&body)))
@@ -143,6 +260,39 @@ impl Client {
         }
         Ok(text.trim().to_string())
     }
+}
+
+/// Azure AI Speech's `definition` part: the locale and, when there are
+/// terms, the phrase list.
+fn speech_definition(request: &Request<'_>) -> serde_json::Value {
+    let mut definition = serde_json::json!({
+        "locales": [request.locale.unwrap_or(DEFAULT_LOCALE)],
+    });
+    let phrases: Vec<&str> = request
+        .terms
+        .iter()
+        .map(|term| term.trim())
+        .filter(|term| !term.is_empty())
+        .collect();
+    if !phrases.is_empty() {
+        definition["phraseList"] = serde_json::json!({ "phrases": phrases });
+    }
+    definition
+}
+
+/// The locale sent to Azure AI Speech when the server names none.
+pub const DEFAULT_LOCALE: &str = "en-US";
+
+/// Azure AI Speech's text: its combined phrases, one per channel, joined.
+/// An answer with no `combinedPhrases` field is not an answer; an empty list
+/// is silence.
+fn speech_text(value: &serde_json::Value) -> Option<String> {
+    let phrases = value.get("combinedPhrases")?.as_array()?;
+    let texts: Vec<&str> = phrases
+        .iter()
+        .filter_map(|phrase| phrase.get("text").and_then(|t| t.as_str()))
+        .collect();
+    Some(texts.join(" "))
 }
 
 /// `text` without NUL and the other control characters but `\n` and `\t`:

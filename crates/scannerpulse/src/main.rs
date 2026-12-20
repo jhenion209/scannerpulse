@@ -38,6 +38,7 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse asr report --set NAME
        scannerpulse asr sets
        scannerpulse asr run --set NAME --server URL --model MODEL [--prompt-file FILE]
+                            [--api openai|azure-openai|azure-speech] [--locale LOCALE]
        scannerpulse admin add NAME [--associate]
        scannerpulse admin password|disable|enable NAME
        scannerpulse admin role NAME super|associate
@@ -88,6 +89,7 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse jobs show|stop ID
        scannerpulse jobs queue [--talkgroup SYSTEM/NUMBER] [--from DAY] [--to DAY] [--yes]
        scannerpulse jobs asr-run --set NAME --server URL --model MODEL [--prompt-file FILE]
+                                 [--api openai|azure-openai|azure-speech] [--locale LOCALE]
        scannerpulse cert make --cert FILE --key FILE NAME...
        scannerpulse setup [--answers FILE] [--dry-run]
        scannerpulse backup
@@ -555,6 +557,8 @@ enum Asr {
         server: String,
         model: String,
         prompt_file: Option<String>,
+        api: Option<String>,
+        locale: Option<String>,
     },
 }
 
@@ -591,6 +595,8 @@ enum Jobs {
         server: String,
         model: String,
         prompt_file: Option<String>,
+        api: Option<String>,
+        locale: Option<String>,
     },
 }
 
@@ -613,7 +619,7 @@ fn parse_jobs(args: &[&str]) -> Option<Jobs> {
             let found = flags(
                 rest,
                 &["--set", "--server", "--model"],
-                &["--prompt-file"],
+                &["--prompt-file", "--api", "--locale"],
                 &[],
             )?;
             Some(Jobs::AsrRun {
@@ -621,6 +627,8 @@ fn parse_jobs(args: &[&str]) -> Option<Jobs> {
                 server: text(&found, "--server")?,
                 model: text(&found, "--model")?,
                 prompt_file: text(&found, "--prompt-file"),
+                api: text(&found, "--api"),
+                locale: text(&found, "--locale"),
             })
         }
         _ => None,
@@ -752,7 +760,7 @@ fn parse_asr(args: &[&str]) -> Option<Asr> {
             let found = flags(
                 rest,
                 &["--set", "--server", "--model"],
-                &["--prompt-file"],
+                &["--prompt-file", "--api", "--locale"],
                 &[],
             )?;
             Some(Asr::Run {
@@ -760,6 +768,8 @@ fn parse_asr(args: &[&str]) -> Option<Asr> {
                 server: text(&found, "--server")?,
                 model: text(&found, "--model")?,
                 prompt_file: text(&found, "--prompt-file"),
+                api: text(&found, "--api"),
+                locale: text(&found, "--locale"),
             })
         }
         _ => None,
@@ -3062,6 +3072,8 @@ async fn jobs_command(command: Jobs) -> CommandResult {
             server,
             model,
             prompt_file,
+            api,
+            locale,
         } => {
             let prompt = match prompt_file {
                 None => None,
@@ -3078,6 +3090,8 @@ async fn jobs_command(command: Jobs) -> CommandResult {
                 &server,
                 &model,
                 prompt,
+                api.as_deref(),
+                locale.as_deref(),
                 &command_line_user(),
             )
             .await?;
@@ -3190,7 +3204,20 @@ async fn asr(command: Asr) -> CommandResult {
             server,
             model,
             prompt_file,
-        } => asr_run(&mut conn, &set, &server, &model, prompt_file.as_deref()).await,
+            api,
+            locale,
+        } => {
+            asr_run(
+                &mut conn,
+                &set,
+                &server,
+                &model,
+                prompt_file.as_deref(),
+                api.as_deref(),
+                locale.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -3380,10 +3407,10 @@ async fn asr_run(
     server: &str,
     model: &str,
     prompt_file: Option<&str>,
+    api: Option<&str>,
+    locale: Option<&str>,
 ) -> CommandResult {
-    if !settings::server_url_ok(server) {
-        return Err("--server must be an http:// or https:// URL without a user name, password, query or fragment; a key goes in SCANNERPULSE_TRANSCRIPTION_API_KEY".into());
-    }
+    let api = accuracy::candidate_api(server, api, locale)?;
     let prompt = match prompt_file {
         None => None,
         Some(file) => {
@@ -3397,20 +3424,23 @@ async fn asr_run(
     if labeled.is_empty() {
         return Err(format!("no call of the set {set} has a person's text yet").into());
     }
+    let terms = production
+        .as_ref()
+        .map(|p| p.terms.clone())
+        .unwrap_or_default();
     let candidate = Candidate {
+        api,
         server,
         model,
         language: production.as_ref().and_then(|p| p.language.as_deref()),
         prompt: prompt.as_deref(),
+        locale,
+        terms: &terms,
         timeout: production
             .as_ref()
             .map_or(Duration::from_secs(120), |p| p.request_timeout),
     };
-    let client = scannerpulse::asr::Client::new(
-        std::env::var("SCANNERPULSE_TRANSCRIPTION_API_KEY")
-            .ok()
-            .filter(|key| !key.is_empty()),
-    );
+    let client = scannerpulse::asr::Client::new(scannerpulse::asr::Keys::from_env());
     let total = labeled.len();
     println!("{total} labeled calls of the set {set}, one at a time, to {server}");
     let tried = accuracy::try_candidate(&client, &labeled, &candidate, |n| {
@@ -4138,6 +4168,8 @@ mod tests {
                 server: "http://asr-1/v1/audio/transcriptions".into(),
                 model: "model-y".into(),
                 prompt_file: Some("p.txt".into()),
+                api: None,
+                locale: None,
             }))
         );
         assert_eq!(parse(&["asr", "run", "--set", "s1", "--model", "m"]), None);

@@ -131,7 +131,7 @@ impl Site {
     }
 
     async fn run(&self) {
-        let context = Context::new(None);
+        let context = Context::new(Default::default());
         while jobs::step(&self.pool, "host-a", &context)
             .await
             .unwrap()
@@ -332,7 +332,7 @@ async fn a_move_back_never_takes_an_old_file_still_waiting_for_its_deletion(pool
         .unwrap();
     let pool = site.pool.clone();
     let stepping = tokio::spawn(async move {
-        jobs::step(&pool, "host-a", &Context::new(None))
+        jobs::step(&pool, "host-a", &Context::new(Default::default()))
             .await
             .unwrap()
     });
@@ -404,7 +404,7 @@ async fn a_file_that_stops_answering_fails_the_move_instead_of_holding_it(pool: 
         .start("Cold", "2025-03-01", "2025-03-31", "move")
         .await
         .unwrap();
-    let mut context = Context::new(None);
+    let mut context = Context::new(Default::default());
     context.file_limit = Duration::from_secs(2);
     let (pool, handle) = (site.pool.clone(), tokio::runtime::Handle::current());
     let stepping =
@@ -479,7 +479,7 @@ async fn a_stopped_move_started_again_takes_the_calls_left(pool: PgPool) {
         .start("Cold", "2025-03-01", "2025-03-31", "move")
         .await
         .unwrap();
-    let context = Context::new(None);
+    let context = Context::new(Default::default());
     jobs::step(&site.pool, "host-a", &context).await.unwrap();
     let mut conn = site.pool.acquire().await.unwrap();
     jobs::stop(&mut conn, job, "test").await.unwrap();
@@ -517,7 +517,7 @@ async fn a_location_that_is_not_mounted_holds_the_move(pool: PgPool) {
     let marker = site.cold.path().join(storage::MARKER);
     let kept = std::fs::read(&marker).unwrap();
     std::fs::remove_file(&marker).unwrap();
-    let context = Context::new(None);
+    let context = Context::new(Default::default());
     let error = jobs::step(&site.pool, "host-a", &context)
         .await
         .unwrap_err();
@@ -573,7 +573,7 @@ async fn a_call_changed_while_its_step_waited_for_it_is_left_where_it_is(pool: P
         .unwrap();
     let pool = site.pool.clone();
     let stepping = tokio::spawn(async move {
-        jobs::step(&pool, "host-a", &Context::new(None))
+        jobs::step(&pool, "host-a", &Context::new(Default::default()))
             .await
             .unwrap()
     });

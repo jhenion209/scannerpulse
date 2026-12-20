@@ -7,6 +7,9 @@ fn server(url: &str, weight: u32) -> Server {
     Server {
         url: url.to_string(),
         weight,
+        api: Default::default(),
+        model: None,
+        locale: None,
     }
 }
 

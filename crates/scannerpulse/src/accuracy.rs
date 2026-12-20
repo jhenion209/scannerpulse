@@ -102,11 +102,37 @@ pub async fn save_run(db: impl PgExecutor<'_>, set: &str, run: &Run) -> sqlx::Re
 /// The candidate: a server, a model, and what else the request carries.
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate<'a> {
+    pub api: crate::asr::Api,
     pub server: &'a str,
     pub model: &'a str,
     pub language: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    /// Azure AI Speech only.
+    pub locale: Option<&'a str>,
+    /// Azure AI Speech only: production's term list, sent as the phrase list.
+    pub terms: &'a [String],
     pub timeout: Duration,
+}
+
+/// Checks a candidate's server URL, API name and locale; returns the API.
+/// The API is `openai` when not named.
+pub fn candidate_api(
+    server: &str,
+    api: Option<&str>,
+    locale: Option<&str>,
+) -> Result<crate::asr::Api, String> {
+    let api = match api {
+        None => crate::asr::Api::Openai,
+        Some(name) => crate::asr::Api::from_name(name)
+            .ok_or_else(|| format!("--api {name:?}: write openai, azure-openai or azure-speech"))?,
+    };
+    if !crate::settings::server_url_ok_for(server, api) {
+        return Err("the server must be an http:// or https:// URL without a user name, password or fragment (only an Azure server may have a query, and only api-version=YYYY-MM-DD); keys go in the environment".into());
+    }
+    if locale.is_some() && api != crate::asr::Api::AzureSpeech {
+        return Err("--locale is for --api azure-speech only".into());
+    }
+    Ok(api)
 }
 
 /// After this many calls in a row that the server did not answer, whether it
@@ -149,10 +175,13 @@ pub enum Tried1 {
 /// Transcribes one labeled call with the candidate. Nothing is saved.
 pub async fn try_one(client: &Client, call: &Labeled, candidate: &Candidate<'_>) -> Tried1 {
     let request = Request {
+        api: candidate.api,
         url: candidate.server,
         model: candidate.model,
         language: candidate.language,
         prompt: candidate.prompt,
+        locale: candidate.locale,
+        terms: candidate.terms,
         timeout: candidate.timeout,
     };
     let path = call.path();

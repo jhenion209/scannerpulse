@@ -31,7 +31,7 @@
     }
   }
 
-  const candidate = $state({ server: '', model: '', prompt: '' });
+  const candidate = $state({ api: 'openai', server: '', model: '', prompt: '', locale: '' });
   let refusal = $state<string | null>(null);
   let busy = $state(false);
   async function run(event: SubmitEvent) {
@@ -46,6 +46,8 @@
         server: candidate.server.trim(),
         model: candidate.model,
         prompt: candidate.prompt.trim() || undefined,
+        api: candidate.api === 'openai' ? undefined : candidate.api,
+        locale: candidate.api === 'azure-speech' ? candidate.locale.trim() || undefined : undefined,
       });
       tell(`Job #${job.id} runs ${counted(job.count, 'call')} of the set ${set}; follow it in Jobs.`);
     } catch (error) {
@@ -120,15 +122,26 @@
   {#if can('evaluation')}
   <h3>Run a candidate on {report.set}</h3>
   <form class="candidate" onsubmit={run}>
+    <label for="candidate-api">API</label>
+    <select id="candidate-api" bind:value={candidate.api}>
+      <option value="openai">OpenAI-compatible (Speaches)</option>
+      <option value="azure-openai">Azure OpenAI</option>
+      <option value="azure-speech">Azure AI Speech</option>
+    </select>
     <label for="candidate-server">Server</label>
     <input id="candidate-server" type="text" inputmode="url" autocomplete="off" bind:value={candidate.server} />
     <label for="candidate-model">Model</label>
     <input id="candidate-model" type="text" autocomplete="off" bind:value={candidate.model} />
     <label for="candidate-prompt">Prompt (optional)</label>
     <textarea id="candidate-prompt" rows="3" bind:value={candidate.prompt}></textarea>
+    {#if candidate.api === 'azure-speech'}
+      <label for="candidate-locale">Locale (default en-US)</label>
+      <input id="candidate-locale" type="text" autocomplete="off" bind:value={candidate.locale} />
+    {/if}
     <p class="hint">
-      The set's calls with a person's text go to this server, one a step. A key goes in
-      <code>SCANNERPULSE_TRANSCRIPTION_API_KEY</code>, never in the address.
+      The set's calls with a person's text go to this server, one a step. Keys go in the server's environment,
+      never in the address: <code>SCANNERPULSE_TRANSCRIPTION_API_KEY</code>, <code>SCANNERPULSE_AZURE_OPENAI_KEY</code>
+      or <code>SCANNERPULSE_AZURE_SPEECH_KEY</code>.
     </p>
     <div class="row"><button type="submit" class="primary" disabled={busy}>Start the run</button></div>
     {#if refusal}<p class="problem" role="alert">Not started: {refusal}</p>{/if}

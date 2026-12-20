@@ -136,12 +136,26 @@ pub const TRANSCRIPTION_KEYS: [&str; 8] = [
     "transcription.terms",
 ];
 
-/// One transcription server: the URL that takes the requests, and how many
-/// requests it takes at once.
+/// One transcription server: the URL that takes the requests, how many
+/// requests it takes at once, the API it speaks, and its own model and
+/// locale when it has them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub url: String,
     pub weight: u32,
+    pub api: crate::asr::Api,
+    /// Sent instead of `transcription.model` (Azure OpenAI's v1 API takes the
+    /// deployment's name here).
+    pub model: Option<String>,
+    /// Azure AI Speech only; [`crate::asr::DEFAULT_LOCALE`] when not set.
+    pub locale: Option<String>,
+}
+
+impl Server {
+    /// The model this server is asked for.
+    pub fn model_or<'a>(&'a self, default: &'a str) -> &'a str {
+        self.model.as_deref().unwrap_or(default)
+    }
 }
 
 /// How calls are transcribed, when transcription is on.
@@ -156,6 +170,8 @@ pub struct Transcription {
     pub request_timeout: Duration,
     /// The prompt and the term list as one prompt; `None` when both are empty.
     pub prompt: Option<String>,
+    /// The term list alone, for Azure AI Speech's phrase list.
+    pub terms: Vec<String>,
 }
 
 /// Reads the transcription settings; `None` when transcription is off.
@@ -229,6 +245,7 @@ pub fn transcription_from_values(
         min_duration_ms,
         request_timeout: Duration::from_secs(timeout.into()),
         prompt: whisper_prompt(prompt.as_deref().unwrap_or(""), &terms),
+        terms: terms.into_iter().filter(|term| !term.is_empty()).collect(),
     }))
 }
 
@@ -267,17 +284,41 @@ fn text(
     }
 }
 
-/// A transcription server's URL: http or https, and no user name, password,
-/// query or fragment in it, because settings are kept in the database and a
-/// key is not.
+/// An OpenAI-compatible server's URL: see [`server_url_ok_for`].
 pub fn server_url_ok(url: &str) -> bool {
+    server_url_ok_for(url, crate::asr::Api::Openai)
+}
+
+/// A transcription server's URL: http or https, and no user name, password
+/// or fragment in it, because settings are kept in the database and a key is
+/// not. Only an Azure server may have a query, and only `api-version`.
+pub fn server_url_ok_for(url: &str, api: crate::asr::Api) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| {
+        let query_ok = match u.query() {
+            None => true,
+            Some(_) if api == crate::asr::Api::Openai => false,
+            Some(_) => {
+                let pairs: Vec<_> = u.query_pairs().collect();
+                pairs.len() == 1 && pairs[0].0 == "api-version" && api_version_ok(&pairs[0].1)
+            }
+        };
         matches!(u.scheme(), "http" | "https")
             && u.username().is_empty()
             && u.password().is_none()
-            && u.query().is_none()
+            && query_ok
             && u.fragment().is_none()
     })
+}
+
+/// An Azure `api-version`: a date, `2024-11-15`, with `-preview` after it or
+/// not. Nothing else, so a key cannot be stored in the URL by mistake.
+fn api_version_ok(version: &str) -> bool {
+    let date = version.strip_suffix("-preview").unwrap_or(version);
+    date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
 }
 
 fn servers(values: &HashMap<String, Value>) -> Result<Vec<Server>, SettingsError> {
@@ -296,30 +337,67 @@ fn servers(values: &HashMap<String, Value>) -> Result<Vec<Server>, SettingsError
         // Name the entry by position: its text may hold a key, and a refusal
         // is shown and logged.
         let at = index + 1;
+        const FIELDS: [&str; 5] = ["url", "weight", "api", "model", "locale"];
         if entry
             .as_object()
-            .is_some_and(|fields| fields.keys().any(|k| k != "url" && k != "weight"))
+            .is_some_and(|fields| fields.keys().any(|k| !FIELDS.contains(&k.as_str())))
         {
             return Err(invalid(
                 KEY,
                 format!(
-                    "server {at} has a field other than url and weight; a key goes in SCANNERPULSE_TRANSCRIPTION_API_KEY"
+                    "server {at} has a field other than url, weight, api, model and locale; keys go in the environment (SCANNERPULSE_TRANSCRIPTION_API_KEY, SCANNERPULSE_AZURE_OPENAI_KEY, SCANNERPULSE_AZURE_SPEECH_KEY)"
                 ),
             ));
         }
+        let api = match entry.get("api") {
+            None => crate::asr::Api::Openai,
+            Some(name) => name
+                .as_str()
+                .and_then(crate::asr::Api::from_name)
+                .ok_or_else(|| {
+                    invalid(
+                        KEY,
+                        format!("server {at} has an api that is not openai, azure-openai or azure-speech"),
+                    )
+                })?,
+        };
         let url = entry
             .get("url")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|url| server_url_ok(url))
+            .filter(|url| server_url_ok_for(url, api))
             .ok_or_else(|| {
                 invalid(
                     KEY,
                     format!(
-                        "server {at} has no http:// or https:// url without a user name, password, query or fragment; a key goes in SCANNERPULSE_TRANSCRIPTION_API_KEY"
+                        "server {at} has no http:// or https:// url without a user name, password or fragment (only an Azure server may have a query, and only api-version=YYYY-MM-DD); keys go in the environment"
                     ),
                 )
             })?;
+        let optional_text = |field: &str| -> Result<Option<String>, SettingsError> {
+            match entry.get(field) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty() && text.len() <= 200)
+                    .map(|text| Some(text.to_string()))
+                    .ok_or_else(|| {
+                        invalid(
+                            KEY,
+                            format!("server {at} has a {field} that is not short text"),
+                        )
+                    }),
+            }
+        };
+        let model = optional_text("model")?;
+        let locale = optional_text("locale")?;
+        if locale.is_some() && api != crate::asr::Api::AzureSpeech {
+            return Err(invalid(
+                KEY,
+                format!("server {at} has a locale, which only an azure-speech server takes"),
+            ));
+        }
         let weight = match entry.get("weight") {
             None => 1,
             Some(weight) => weight
@@ -339,6 +417,9 @@ fn servers(values: &HashMap<String, Value>) -> Result<Vec<Server>, SettingsError
         servers.push(Server {
             url: url.to_string(),
             weight,
+            api,
+            model,
+            locale,
         });
     }
     Ok(servers)

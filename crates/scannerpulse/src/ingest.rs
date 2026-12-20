@@ -87,8 +87,8 @@ pub struct Config {
     /// The limit on every call through the pool: a call that takes longer
     /// counts as a database error.
     pub db_limit: Duration,
-    /// The key of the transcription servers, for servers that need one.
-    pub api_key: Option<String>,
+    /// The transcription servers' keys, one per API.
+    pub keys: crate::asr::Keys,
 }
 
 impl Config {
@@ -96,7 +96,8 @@ impl Config {
     /// file takes their place: DATABASE_URL (the password in the file that
     /// PGPASSFILE names), SCANNERPULSE_HOST (default: the system's host name)
     /// and SCANNERPULSE_PREFERRED (`true` on one host of a pair), and
-    /// SCANNERPULSE_TRANSCRIPTION_API_KEY for servers that need a key.
+    /// the transcription keys (SCANNERPULSE_TRANSCRIPTION_API_KEY,
+    /// SCANNERPULSE_AZURE_OPENAI_KEY, SCANNERPULSE_AZURE_SPEECH_KEY).
     pub fn from_env() -> Result<Config, String> {
         let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
         let database = url
@@ -129,9 +130,7 @@ impl Config {
             health: HealthTimings::default(),
             stable_for: watcher::STABLE_FOR,
             db_limit: DB_LIMIT,
-            api_key: std::env::var("SCANNERPULSE_TRANSCRIPTION_API_KEY")
-                .ok()
-                .filter(|key| !key.trim().is_empty()),
+            keys: crate::asr::Keys::from_env(),
         })
     }
 }
@@ -413,7 +412,7 @@ pub async fn run(config: Config, stop: impl Future<Output = ()> + Send) -> Resul
     let mut transcriber = Transcriber::new(
         pool.clone(),
         lease.clone(),
-        Client::new(config.api_key.clone()),
+        Client::new(config.keys.clone()),
     )
     .with_db_limit(config.db_limit);
     transcriber.set(transcription);
@@ -503,7 +502,7 @@ pub async fn run(config: Config, stop: impl Future<Output = ()> + Send) -> Resul
                 pool.clone(),
                 config.db_limit,
                 config.host.clone(),
-                crate::jobs::Context::new(config.api_key.clone()),
+                crate::jobs::Context::new(config.keys.clone()),
                 lease.clone(),
                 healthy.clone(),
                 paused.clone(),

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use common::{Answer, FakeAsr, HeldFence};
-use scannerpulse::asr::Client;
+use scannerpulse::asr::{Client, Keys};
 use scannerpulse::queue::Written;
 use scannerpulse::settings::{Server, Transcription};
 use scannerpulse::transcriber::{Outcome, Transcriber};
@@ -25,12 +25,16 @@ fn settings(url: &str, weight: u32) -> Transcription {
         servers: vec![Server {
             url: url.to_string(),
             weight,
+            api: Default::default(),
+            model: None,
+            locale: None,
         }],
         model: "model-x".to_string(),
         language: None,
         min_duration_ms: 1000,
         request_timeout: Duration::from_secs(5),
         prompt: None,
+        terms: Vec::new(),
     }
 }
 
@@ -69,7 +73,8 @@ async fn site(
         calls.push((id, at));
     }
     let fence = HeldFence::new(HOLDER);
-    let mut transcriber = Transcriber::new(pool.clone(), fence.clone(), Client::new(None));
+    let mut transcriber =
+        Transcriber::new(pool.clone(), fence.clone(), Client::new(Keys::default()));
     transcriber.set(Some(settings(url, weight)));
     (root, fence, transcriber, calls)
 }
@@ -211,6 +216,9 @@ async fn a_call_the_servers_keep_failing_on_is_deferred(pool: PgPool) -> sqlx::R
     both.servers.push(Server {
         url: b.url.clone(),
         weight: 1,
+        api: Default::default(),
+        model: None,
+        locale: None,
     });
     t.set(Some(both));
     assert_eq!(t.fill().await?, 1);
@@ -266,5 +274,39 @@ async fn a_failing_write_is_not_sent_again_for_5_s(pool: PgPool) -> sqlx::Result
         .execute(&pool)
         .await?;
     assert_eq!(t.fill().await?, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_azure_server_gets_its_key_and_its_own_model_and_that_model_is_kept(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let server = FakeAsr::start(vec![Answer::Text("Medic 7 en route.")]);
+    let (_root, fence, _plain, calls) = site(&pool, 1, &server.url, 1).await;
+    let keys = Keys {
+        openai: Some("key-1".to_string()),
+        azure_openai: Some("az-1".to_string()),
+        azure_speech: None,
+    };
+    let mut t = Transcriber::new(pool.clone(), fence, Client::new(keys));
+    let mut azure = settings(&server.url, 1);
+    azure.servers[0].api = scannerpulse::asr::Api::AzureOpenai;
+    azure.servers[0].model = Some("whisper-deployment".to_string());
+    t.set(Some(azure));
+    assert_eq!(t.fill().await?, 1);
+    assert_eq!(
+        one(&mut t).await,
+        Outcome::Written(calls[0].0, Written::Text)
+    );
+    let sent = server.requests()[0].to_lowercase();
+    assert!(
+        sent.contains("api-key: az-1") && !sent.contains("key-1"),
+        "{sent}"
+    );
+    assert!(sent.contains("whisper-deployment") && !sent.contains("model-x"));
+    let model: String = sqlx::query_scalar("SELECT model FROM transcripts")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(model, "whisper-deployment");
     Ok(())
 }

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use sqlx::postgres::PgPool;
 use tokio::task::JoinSet;
 
-use crate::asr::{AsrError, Client, Request};
+use crate::asr::{Api, AsrError, Client, Request};
 use crate::filer::Fence;
 use crate::log;
 use crate::queue::{self, Queued, Written};
@@ -326,6 +326,12 @@ async fn request(
     queued: Queued,
 ) -> Done {
     let path = queued.path();
+    // The server's own API, model and locale; a server no longer in the
+    // settings (they changed while the request waited) is asked as before.
+    let entry = settings.servers.iter().find(|s| s.url == server);
+    let model = entry
+        .map_or(settings.model.as_str(), |e| e.model_or(&settings.model))
+        .to_string();
     let result = match read_audio(&path).await {
         Err(why) => Err(AsrError::Audio(why)),
         Ok(audio) => {
@@ -335,10 +341,13 @@ async fn request(
                 .unwrap_or("call.mp3")
                 .to_string();
             let request = Request {
+                api: entry.map_or(Api::Openai, |e| e.api),
                 url: &server,
-                model: &settings.model,
+                model: &model,
                 language: settings.language.as_deref(),
                 prompt: settings.prompt.as_deref(),
+                locale: entry.and_then(|e| e.locale.as_deref()),
+                terms: &settings.terms,
                 timeout: settings.request_timeout,
             };
             client.transcribe(&request, &name, audio).await
@@ -347,7 +356,7 @@ async fn request(
     Done {
         queued,
         server,
-        model: settings.model.clone(),
+        model,
         result,
     }
 }

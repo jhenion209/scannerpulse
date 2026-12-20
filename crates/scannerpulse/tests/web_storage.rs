@@ -298,7 +298,7 @@ async fn an_import_is_reviewed_started_and_consolidated(pool: PgPool) {
     let (cookie, csrf) = sign_in(&app, "ann", PASSWORD).await;
     let h = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
     let run = || async {
-        let context = scannerpulse::jobs::Context::new(None);
+        let context = scannerpulse::jobs::Context::new(Default::default());
         while scannerpulse::jobs::step(&pool, "host-a", &context)
             .await
             .unwrap()

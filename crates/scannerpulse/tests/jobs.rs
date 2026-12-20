@@ -130,7 +130,7 @@ async fn queued(pool: &PgPool) -> i64 {
 fn context(batch: i64) -> jobs::Context {
     jobs::Context {
         batch,
-        ..jobs::Context::new(None)
+        ..jobs::Context::new(Default::default())
     }
 }
 
@@ -320,9 +320,11 @@ async fn a_candidate_run_steps_one_call_at_a_time_and_keeps_its_score(pool: PgPo
         common::Answer::Text(""),
     ]);
     let mut conn = pool.acquire().await.unwrap();
-    let (id, total) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "model-y", None, "ann")
-        .await
-        .unwrap();
+    let (id, total) = jobs::start_asr_run(
+        &mut conn, "s1", &asr.url, "model-y", None, None, None, "ann",
+    )
+    .await
+    .unwrap();
     assert_eq!(total, 3);
     let mut states = Vec::new();
     while let Some((_, state)) = jobs::step(&pool, "host-a", &context(2)).await.unwrap() {
@@ -346,21 +348,62 @@ async fn a_candidate_run_is_refused_when_it_cannot_run(pool: PgPool) {
     let refused = |r: Result<(i64, i64), JobError>| matches!(r, Err(JobError::Refused(_)));
     let url = "http://127.0.0.1:9/v1/audio/transcriptions";
     assert!(
-        refused(jobs::start_asr_run(&mut conn, "s1", url, "m", None, "ann").await),
+        refused(jobs::start_asr_run(&mut conn, "s1", url, "m", None, None, None, "ann").await),
         "module off"
     );
     improvement_on(&pool).await;
     assert!(refused(
-        jobs::start_asr_run(&mut conn, "s1", "http://k@x/", "m", None, "ann").await
+        jobs::start_asr_run(&mut conn, "s1", "http://k@x/", "m", None, None, None, "ann").await
     ));
     assert!(refused(
-        jobs::start_asr_run(&mut conn, "s1", url, " ", None, "ann").await
+        jobs::start_asr_run(&mut conn, "s1", url, " ", None, None, None, "ann").await
     ));
     assert!(refused(
-        jobs::start_asr_run(&mut conn, "nothing", url, "m", None, "ann").await
+        jobs::start_asr_run(&mut conn, "nothing", url, "m", None, None, None, "ann").await
+    ));
+    // The API must be known, an OpenAI server takes no query, and only
+    // azure-speech takes a locale.
+    assert!(refused(
+        jobs::start_asr_run(
+            &mut conn,
+            "s1",
+            url,
+            "m",
+            None,
+            Some("whisper-cloud"),
+            None,
+            "ann"
+        )
+        .await
+    ));
+    assert!(refused(
+        jobs::start_asr_run(
+            &mut conn,
+            "s1",
+            "http://x/t?api-version=1",
+            "m",
+            None,
+            None,
+            None,
+            "ann"
+        )
+        .await
+    ));
+    assert!(refused(
+        jobs::start_asr_run(
+            &mut conn,
+            "s1",
+            url,
+            "m",
+            None,
+            Some("azure-openai"),
+            Some("en-US"),
+            "ann"
+        )
+        .await
     ));
     assert!(
-        jobs::start_asr_run(&mut conn, "s1", url, "m", None, "ann")
+        jobs::start_asr_run(&mut conn, "s1", url, "m", None, None, None, "ann")
             .await
             .is_ok()
     );
@@ -373,7 +416,7 @@ async fn a_server_that_keeps_failing_fails_the_run_and_nothing_is_kept(pool: PgP
         common::labeled_set(&pool, &[("a", "a"), ("b", "b"), ("c", "c"), ("d", "d")]).await;
     let asr = common::FakeAsr::start(vec![common::Answer::Status(503, "busy")]);
     let mut conn = pool.acquire().await.unwrap();
-    let (id, _) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, "ann")
+    let (id, _) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, None, None, "ann")
         .await
         .unwrap();
     while jobs::step(&pool, "host-a", &context(2))
@@ -393,7 +436,7 @@ async fn a_stopped_run_keeps_nothing(pool: PgPool) {
     let (_root, _) = common::labeled_set(&pool, &[("a", "a"), ("b", "b")]).await;
     let asr = common::FakeAsr::start(vec![common::Answer::Text("a")]);
     let mut conn = pool.acquire().await.unwrap();
-    let (id, _) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, "ann")
+    let (id, _) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, None, None, "ann")
         .await
         .unwrap();
     jobs::step(&pool, "host-a", &context(2)).await.unwrap();
@@ -429,7 +472,7 @@ async fn a_candidate_run_keeps_the_calls_it_started_with(pool: PgPool) {
         common::Answer::Text("medic two"),
     ]);
     let mut conn = pool.acquire().await.unwrap();
-    let (id, total) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, "ann")
+    let (id, total) = jobs::start_asr_run(&mut conn, "s1", &asr.url, "m", None, None, None, "ann")
         .await
         .unwrap();
     assert_eq!(total, 3);
