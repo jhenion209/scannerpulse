@@ -6,7 +6,9 @@
 
 /// The words that are compared: the text in lowercase, with every character
 /// that is not a letter, a digit, `_` or `-` read as a space. "Engine 13,"
-/// and "engine 13" are the same words; "10-4" stays one word.
+/// and "engine 13" are the same words; "10-4" stays one word. A word with
+/// another usual spelling is read in one form (see [`same_as`]), so that how a
+/// transcriber writes "gonna" or "five" is not counted as an error.
 pub fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .chars()
@@ -19,8 +21,54 @@ pub fn words(text: &str) -> Vec<String> {
         })
         .collect::<String>()
         .split_whitespace()
-        .map(str::to_string)
+        .flat_map(|word| match same_as(word) {
+            Some(form) => form.iter().map(|w| w.to_string()).collect(),
+            None => vec![word.to_string()],
+        })
         .collect()
+}
+
+/// The one form compared for a word written more than one way: spoken
+/// contractions in full, and number words up to ninety as digits.
+// ponytail: single words only; "twenty five" stays "20 5" against "25".
+// Join number runs here if compound numbers turn out to matter.
+fn same_as(word: &str) -> Option<&'static [&'static str]> {
+    Some(match word {
+        "gonna" => &["going", "to"],
+        "wanna" => &["want", "to"],
+        "gotta" => &["got", "to"],
+        "alright" => &["all", "right"],
+        "okay" => &["ok"],
+        "zero" => &["0"],
+        "one" => &["1"],
+        "two" => &["2"],
+        "three" => &["3"],
+        "four" => &["4"],
+        "five" => &["5"],
+        "six" => &["6"],
+        "seven" => &["7"],
+        "eight" => &["8"],
+        "nine" => &["9"],
+        "ten" => &["10"],
+        "eleven" => &["11"],
+        "twelve" => &["12"],
+        "thirteen" => &["13"],
+        "fourteen" => &["14"],
+        "fifteen" => &["15"],
+        "sixteen" => &["16"],
+        "seventeen" => &["17"],
+        "eighteen" => &["18"],
+        "nineteen" => &["19"],
+        "twenty" => &["20"],
+        "thirty" => &["30"],
+        "forty" => &["40"],
+        "fifty" => &["50"],
+        "sixty" => &["60"],
+        "seventy" => &["70"],
+        "eighty" => &["80"],
+        "ninety" => &["90"],
+        _ => return None,
+    })
 }
 
 /// The fewest words to replace, remove or add to turn `heard` into `said`.
@@ -109,6 +157,16 @@ mod tests {
         assert_eq!(w("10-4."), vec!["10-4"]);
         assert_eq!(w("  "), Vec::<String>::new());
         assert_eq!(w("Café"), vec!["café"]);
+    }
+
+    #[test]
+    fn spellings_of_the_same_words_are_not_errors() {
+        assert_eq!(w("It's gonna be unit five"), w("it's going to be unit 5"));
+        assert_eq!(w("Alright, okay."), w("all right ok"));
+        assert_eq!(w("Engine Thirteen"), vec!["engine", "13"]);
+        // Only whole words: "someone" and "tent" are not numbers.
+        assert_eq!(w("someone tent"), vec!["someone", "tent"]);
+        assert_eq!(errors(&w("we wanna go"), &w("we want to go")), 0);
     }
 
     #[test]

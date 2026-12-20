@@ -639,13 +639,15 @@ already set in the environment wins. So far:
   - `openai` (the default): an OpenAI-compatible server such as Speaches
     (`/v1/audio/transcriptions`); its key, if it needs one, is
     `SCANNERPULSE_TRANSCRIPTION_API_KEY`, sent as a bearer token.
-  - `azure-openai`: Azure OpenAI, either
-    `https://RESOURCE.openai.azure.com/openai/v1/audio/transcriptions` with
-    the deployment's name as the server's `model`, or
-    `https://RESOURCE.openai.azure.com/openai/deployments/NAME/audio/transcriptions?api-version=YYYY-MM-DD`;
-    the key is `SCANNERPULSE_AZURE_OPENAI_KEY`, sent as `api-key`.
+  - `azure-openai`: Azure OpenAI,
+    `https://RESOURCE.openai.azure.com/openai/deployments/NAME/audio/transcriptions?api-version=2025-03-01-preview`
+    with the deployment's name as the server's `model` (the shorter
+    `/openai/v1/audio/transcriptions` is accepted too, but a deployment may
+    not answer there); the key is `SCANNERPULSE_AZURE_OPENAI_KEY`, sent as
+    `api-key`.
   - `azure-speech`: Azure AI Speech fast transcription,
-    `https://REGION.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=YYYY-MM-DD`;
+    `https://REGION.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15`
+    (an older version, such as 2024-11-15, refuses the phrase list);
     the key is `SCANNERPULSE_AZURE_SPEECH_KEY`, sent as
     `Ocp-Apim-Subscription-Key`. It takes the server's `locale` (default
     `en-US`) and gets the term list as its phrase list; the prompt and the
@@ -661,7 +663,7 @@ already set in the environment wins. So far:
     ('transcription.enabled', 'true'),
     ('transcription.servers',
      '[{"url": "http://HOST:8000/v1/audio/transcriptions", "weight": 2},
-       {"url": "https://RESOURCE.openai.azure.com/openai/v1/audio/transcriptions",
+       {"url": "https://RESOURCE.openai.azure.com/openai/deployments/whisper/audio/transcriptions?api-version=2025-03-01-preview",
         "api": "azure-openai", "model": "whisper", "weight": 1}]'),
     ('transcription.model', '"model-name"'),
     ('transcription.min_duration_ms', '1500')
@@ -681,6 +683,11 @@ already set in the environment wins. So far:
     calls the machine has transcribed are drawn. A set that people have
     labeled is never replaced, so its scores stay comparable.
   - `asr todo --set NAME` lists the set's calls that have no person's text yet.
+  - Word error rates compare words in lowercase, without punctuation, and
+    read a word written more than one way in one form: "gonna" as "going
+    to", "alright" as "all right", "okay" as "ok", and number words up to
+    ninety as digits. A run is scored when it runs, so runs kept before a
+    change to these rules keep their old rate.
   - `asr report --set NAME` gives the word error rate of production's first
     output against the people's texts, over all the calls together, and how
     many calls labeled silent got text; then the set's kept runs.

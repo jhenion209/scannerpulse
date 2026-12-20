@@ -68,7 +68,8 @@ async fn a_candidate_is_scored_on_the_same_calls_and_nothing_is_saved(pool: PgPo
     assert_eq!(tried.stopped, None);
     // The candidate gets the first call right and the second wholly wrong.
     assert_eq!((tried.candidate.errors, tried.candidate.words), (3, 5));
-    assert_eq!((tried.production.errors, tried.production.words), (2, 5));
+    // Production's "engine 1" misses only "respond": "one" and "1" are the same word.
+    assert_eq!((tried.production.errors, tried.production.words), (1, 5));
     assert!(tried.seconds_per_call().is_some());
     let sent = asr.requests();
     assert!(sent[0].contains("model-y") && sent[0].contains("Engine, Medic"));
