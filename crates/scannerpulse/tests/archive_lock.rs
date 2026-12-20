@@ -15,7 +15,7 @@ async fn rel_of(pool: &PgPool, call: i64) -> String {
 }
 
 async fn run_jobs(pool: &PgPool) {
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     while scannerpulse::jobs::step(pool, "host-a", &context)
         .await
         .unwrap()
@@ -94,7 +94,7 @@ async fn a_correction_step_never_waits_long_for_the_archive_lock(pool: PgPool) {
     let (job, _) = scannerpulse::data::start_correct(&mut conn, talkgroup, "Alpha 2", "ann")
         .await
         .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     let held = scannerpulse::archive::WRITES.lock().await;
     let started = std::time::Instant::now();
     let step = scannerpulse::jobs::step(&pool, "host-a", &context).await;

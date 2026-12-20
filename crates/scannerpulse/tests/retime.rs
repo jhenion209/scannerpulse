@@ -232,7 +232,7 @@ async fn chicago(pool: &PgPool) {
 }
 
 async fn run_jobs(pool: &PgPool) {
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     while scannerpulse::jobs::step(pool, "host-a", &context)
         .await
         .unwrap()
@@ -627,7 +627,7 @@ async fn a_stopped_run_resumes_where_it_was(pool: PgPool) {
     )
     .await
     .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();

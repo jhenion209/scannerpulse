@@ -115,6 +115,12 @@ pub struct AsrAsk {
     pub model: String,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// openai (default), azure-openai or azure-speech.
+    #[serde(default)]
+    pub api: Option<String>,
+    /// azure-speech only.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// `POST /api/admin/jobs/asr-run`: starts a candidate's run.
@@ -130,6 +136,8 @@ pub async fn asr_start(
         &ask.server,
         &ask.model,
         ask.prompt,
+        ask.api.as_deref().filter(|a| !a.is_empty()),
+        ask.locale.as_deref().filter(|l| !l.is_empty()),
         &admin.0.login,
     )
     .await?;

@@ -131,7 +131,7 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
 }
 
 async fn run_jobs(pool: &PgPool) {
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     while scannerpulse::jobs::step(pool, "host-a", &context)
         .await
         .unwrap()
@@ -747,7 +747,7 @@ async fn an_imports_files_are_listed_where_no_filer_takes_them(pool: PgPool) {
         .await
         .unwrap();
     // The first step lists the folder.
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();

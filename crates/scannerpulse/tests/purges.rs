@@ -121,7 +121,7 @@ impl Site {
     }
 
     async fn run(&self) {
-        let context = Context::new(None);
+        let context = Context::new(Default::default());
         while jobs::step(&self.pool, "host-a", &context)
             .await
             .unwrap()
@@ -317,7 +317,7 @@ async fn a_stopped_purge_started_again_takes_the_calls_left(pool: PgPool) {
         .await;
     }
     let job = site.start("2025-03-02", "2025-03-02").await.unwrap();
-    let context = Context::new(None);
+    let context = Context::new(Default::default());
     jobs::step(&site.pool, "host-a", &context).await.unwrap();
     let mut conn = site.pool.acquire().await.unwrap();
     jobs::stop(&mut conn, job, "test").await.unwrap();

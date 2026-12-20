@@ -243,7 +243,7 @@ async fn rel_of(pool: &PgPool, call: i64) -> String {
 }
 
 async fn run_jobs(pool: &PgPool) {
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     while scannerpulse::jobs::step(pool, "host-a", &context)
         .await
         .unwrap()
@@ -502,7 +502,7 @@ async fn a_stopped_correction_leaves_every_row_with_its_file(pool: PgPool) {
     let (job, _) = scannerpulse::data::start_correct(&mut conn, talkgroup, "Alpha 2", "ann")
         .await
         .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -857,7 +857,7 @@ async fn a_stopped_merge_leaves_the_talkgroup_marked_from_its_first_move(pool: P
         .await
         .unwrap();
     assert!(names(&pool, into).await.2);
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     let step = scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -1227,7 +1227,7 @@ async fn a_stopped_purge_resumes_with_a_new_job(pool: PgPool) {
     let (first, _) = scannerpulse::data::start_purge(&mut conn, talkgroup, "Alpha Fire", "ann")
         .await
         .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -1407,7 +1407,7 @@ async fn a_rename_during_a_correction_is_finished_by_the_next_correction(pool: P
     scannerpulse::data::start_correct(&mut conn, talkgroup, "Alpha 2", "ann")
         .await
         .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -1527,7 +1527,7 @@ async fn a_large_merge_stopped_after_one_step_is_finished_by_another(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(count, n);
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -1581,7 +1581,7 @@ async fn a_merge_whose_talkgroup_went_after_its_calls_moved_finishes(pool: PgPoo
     let (job, _) = scannerpulse::data::start_merge(&mut conn, from, into, "Group 7", "ann")
         .await
         .unwrap();
-    let context = scannerpulse::jobs::Context::new(None);
+    let context = scannerpulse::jobs::Context::new(Default::default());
     scannerpulse::jobs::step(&pool, "host-a", &context)
         .await
         .unwrap();
@@ -1665,7 +1665,7 @@ async fn migration_0007_marks_only_renamed_talkgroups_with_calls(pool: PgPool) {
 /// Runs the jobs in a thread of their own for 20 s at most, with a 2 s limit
 /// on each file: Err when they still wait then.
 async fn jobs_within(pool: &PgPool) -> Result<(), ()> {
-    let mut context = scannerpulse::jobs::Context::new(None);
+    let mut context = scannerpulse::jobs::Context::new(Default::default());
     context.file_limit = std::time::Duration::from_secs(2);
     let (pool, handle) = (pool.clone(), tokio::runtime::Handle::current());
     let stepping = tokio::task::spawn_blocking(move || {

@@ -266,6 +266,20 @@ test("with the module on, a set's report and runs show, and a candidate's run st
   await page.getByRole('button', { name: 'Start the run' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Job #9 runs 20 calls of the set autumn; follow it in Jobs.' })).toBeVisible();
   expect(asked[1]).toEqual({ set: 'autumn', server: 'http://192.0.2.11:8000', model: 'medium' });
+
+  await expect(page.getByLabel('Locale (default en-US)')).toHaveCount(0);
+  await page.getByLabel('API').selectOption('azure-speech');
+  await page.getByLabel('Server').fill('https://eastus.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2024-11-15');
+  await page.getByLabel('Locale (default en-US)').fill('en-GB');
+  await page.getByRole('button', { name: 'Start the run' }).click();
+  await expect.poll(() => asked.length).toBe(3);
+  expect(asked[2]).toEqual({
+    set: 'autumn',
+    server: 'https://eastus.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2024-11-15',
+    model: 'medium',
+    api: 'azure-speech',
+    locale: 'en-GB',
+  });
 });
 
 test('a failed read of the sets says so', async ({ page }) => {

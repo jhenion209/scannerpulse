@@ -11,10 +11,13 @@ use sqlx::PgPool;
 
 fn candidate(url: &str) -> Candidate<'_> {
     Candidate {
+        api: Default::default(),
         server: url,
         model: "model-y",
         language: None,
         prompt: Some("Engine, Medic"),
+        locale: None,
+        terms: &[],
         timeout: Duration::from_secs(10),
     }
 }
@@ -54,9 +57,12 @@ async fn a_candidate_is_scored_on_the_same_calls_and_nothing_is_saved(pool: PgPo
     let asr = FakeAsr::start(vec![Answer::Text("Engine one, respond.")]);
     let labeled = accuracy::labeled(&pool, "s1").await.unwrap();
     let mut seen = Vec::new();
-    let tried = accuracy::try_candidate(&Client::new(None), &labeled, &candidate(&asr.url), |n| {
-        seen.push(n)
-    })
+    let tried = accuracy::try_candidate(
+        &Client::new(Default::default()),
+        &labeled,
+        &candidate(&asr.url),
+        |n| seen.push(n),
+    )
     .await;
     assert_eq!(seen, vec![1, 2]);
     assert_eq!(tried.stopped, None);
@@ -78,8 +84,13 @@ async fn a_call_without_its_file_is_skipped_and_the_rest_are_scored(pool: PgPool
     let (_root, ids) = labeled_set(&pool, &[("no file", "x"), ("medic two", "medic two")]).await;
     let asr = FakeAsr::start(vec![Answer::Text("medic two")]);
     let labeled = accuracy::labeled(&pool, "s1").await.unwrap();
-    let tried =
-        accuracy::try_candidate(&Client::new(None), &labeled, &candidate(&asr.url), |_| {}).await;
+    let tried = accuracy::try_candidate(
+        &Client::new(Default::default()),
+        &labeled,
+        &candidate(&asr.url),
+        |_| {},
+    )
+    .await;
     assert_eq!(tried.skipped.len(), 1);
     assert_eq!(tried.skipped[0].0, ids[0]);
     assert!(
@@ -97,8 +108,13 @@ async fn a_server_that_keeps_failing_stops_the_run(pool: PgPool) {
     let (_root, _) = labeled_set(&pool, &labels).await;
     let asr = FakeAsr::start(vec![Answer::Status(500, "{}")]);
     let labeled = accuracy::labeled(&pool, "s1").await.unwrap();
-    let tried =
-        accuracy::try_candidate(&Client::new(None), &labeled, &candidate(&asr.url), |_| {}).await;
+    let tried = accuracy::try_candidate(
+        &Client::new(Default::default()),
+        &labeled,
+        &candidate(&asr.url),
+        |_| {},
+    )
+    .await;
     assert!(tried.stopped.is_some());
     assert_eq!(tried.skipped.len(), STOP_AFTER_FAULTS);
     assert_eq!(tried.candidate.calls, 0);
@@ -112,8 +128,13 @@ async fn a_server_that_refuses_every_call_stops_the_run(pool: PgPool) {
     let (_root, _) = labeled_set(&pool, &labels).await;
     let asr = FakeAsr::start(vec![Answer::Status(422, "{}")]);
     let labeled = accuracy::labeled(&pool, "s1").await.unwrap();
-    let tried =
-        accuracy::try_candidate(&Client::new(None), &labeled, &candidate(&asr.url), |_| {}).await;
+    let tried = accuracy::try_candidate(
+        &Client::new(Default::default()),
+        &labeled,
+        &candidate(&asr.url),
+        |_| {},
+    )
+    .await;
     assert!(tried.stopped.is_some());
     assert_eq!(asr.requests().len(), STOP_AFTER_FAULTS);
 }

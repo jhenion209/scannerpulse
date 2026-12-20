@@ -34,7 +34,7 @@ fn config(pool: &PgPool) -> Config {
         },
         stable_for: Duration::from_millis(300),
         db_limit: Duration::from_secs(30),
-        api_key: None,
+        keys: Default::default(),
     }
 }
 

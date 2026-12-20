@@ -631,19 +631,38 @@ already set in the environment wins. So far:
   the primary archive location and the enabled sources. Until a web interface
   exists, these are added with SQL.
   When transcription is on, ingest also sends each new call of a talkgroup
-  that has transcription on, and at least the minimum length, to an
-  OpenAI-compatible transcription server (`/v1/audio/transcriptions`), newest
-  calls first. The `transcription.*` settings give the servers (a URL and how
-  many requests each takes at once), the model, the minimum length, and an
-  optional language, prompt and term list. A server that needs a key reads it
-  from `SCANNERPULSE_TRANSCRIPTION_API_KEY`; keys never go in the database.
-  To turn it on, for example:
+  that has transcription on, and at least the minimum length, to a
+  transcription server, newest calls first. The `transcription.*` settings
+  give the servers (a URL and how many requests each takes at once), the
+  model, the minimum length, and an optional language, prompt and term list.
+  Each server entry may also name its `api`:
+  - `openai` (the default): an OpenAI-compatible server such as Speaches
+    (`/v1/audio/transcriptions`); its key, if it needs one, is
+    `SCANNERPULSE_TRANSCRIPTION_API_KEY`, sent as a bearer token.
+  - `azure-openai`: Azure OpenAI, either
+    `https://RESOURCE.openai.azure.com/openai/v1/audio/transcriptions` with
+    the deployment's name as the server's `model`, or
+    `https://RESOURCE.openai.azure.com/openai/deployments/NAME/audio/transcriptions?api-version=YYYY-MM-DD`;
+    the key is `SCANNERPULSE_AZURE_OPENAI_KEY`, sent as `api-key`.
+  - `azure-speech`: Azure AI Speech fast transcription,
+    `https://REGION.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=YYYY-MM-DD`;
+    the key is `SCANNERPULSE_AZURE_SPEECH_KEY`, sent as
+    `Ocp-Apim-Subscription-Key`. It takes the server's `locale` (default
+    `en-US`) and gets the term list as its phrase list; the prompt and the
+    language are not sent to it.
+
+  A server's own `model` is sent, and kept with its transcripts, in place of
+  `transcription.model`. Only an Azure server's URL may have a query, and
+  only `api-version` with a date. Each key goes to its own API's servers
+  only, and keys never go in the database. To turn it on, for example:
 
   ```sql
   INSERT INTO settings (key, value) VALUES
     ('transcription.enabled', 'true'),
     ('transcription.servers',
-     '[{"url": "http://HOST:8000/v1/audio/transcriptions", "weight": 2}]'),
+     '[{"url": "http://HOST:8000/v1/audio/transcriptions", "weight": 2},
+       {"url": "https://RESOURCE.openai.azure.com/openai/v1/audio/transcriptions",
+        "api": "azure-openai", "model": "whisper", "weight": 1}]'),
     ('transcription.model', '"model-name"'),
     ('transcription.min_duration_ms', '1500')
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
@@ -665,11 +684,14 @@ already set in the environment wins. So far:
   - `asr report --set NAME` gives the word error rate of production's first
     output against the people's texts, over all the calls together, and how
     many calls labeled silent got text; then the set's kept runs.
-  - `asr run --set NAME --server URL --model MODEL [--prompt-file FILE]`
+  - `asr run --set NAME --server URL --model MODEL [--prompt-file FILE]
+    [--api openai|azure-openai|azure-speech] [--locale LOCALE]`
     transcribes the set's labeled calls with a candidate, one at a time,
     without saving any transcript, and keeps its word error rate and seconds
     per call beside production's. It stops when the server fails three calls
-    in a row.
+    in a row. `--api` and `--locale` work as a server entry's `api` and
+    `locale` do; an `azure-speech` candidate gets production's term list as
+    its phrase list, and `--model` is only its name in the runs.
 - `web` serves the web interface and its API. It reads `DATABASE_URL`,
   `SCANNERPULSE_WEB_LISTEN` (default `127.0.0.1:8080`),
   `SCANNERPULSE_WEB_STATIC` (a folder of the frontend's built files, served
@@ -777,7 +799,7 @@ already set in the environment wins. So far:
     `POST /api/admin/jobs/<id>/stop` stops it; `GET /api/admin/jobs/queue`
     (`talkgroup_id`, `from`, `to`) counts the calls a queue job would take
     and `POST` starts it; `POST /api/admin/jobs/asr-run` (`set`, `server`,
-    `model`, `prompt`) starts a candidate's run;
+    `model`, `prompt`, `api`, `locale`) starts a candidate's run;
   - `/api/admin/accounts` lists the admins, each with its role and the
     functions on, and every function there is (an associate sees only their
     own account), and adds one (`login`, `password`, `role`: `associate`
@@ -862,7 +884,7 @@ already set in the environment wins. So far:
   [--from DAY] [--to DAY] [--yes]` queues past calls for transcription (one
   talkgroup's, or the backlog of every talkgroup whose transcription is on),
   and `jobs asr-run --set NAME --server URL --model MODEL [--prompt-file
-  FILE]` is `asr run` as a job.
+  FILE] [--api API] [--locale LOCALE]` is `asr run` as a job.
 - While the setting `maintenance.enabled` is true, ingest's filing,
   transcription and jobs pause on every host (requests under way finish) and
   the lease is kept, so the archive or a source can be serviced; the public
