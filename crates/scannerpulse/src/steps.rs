@@ -101,7 +101,7 @@ impl Step {
         .await
         .map_err(failed)?;
         if let Some((id, kind, state, by)) = busy {
-            let _ = conn.close().await;
+            release(conn).await;
             let state = if state == "queued" {
                 "waiting"
             } else {
@@ -123,7 +123,7 @@ impl Step {
         Ok(Step { conn, id })
     }
 
-    /// Ends the step: its row goes, and its lock with its connection. A
+    /// Ends the step: its row goes, then its lock and its connection. A
     /// database that went away meanwhile (a switch moves it) already freed
     /// the lock; the row is gone at the next step's start.
     pub async fn end(mut self) {
@@ -131,8 +131,20 @@ impl Step {
             .bind(self.id)
             .execute(&mut self.conn)
             .await;
-        let _ = self.conn.close().await;
+        release(self.conn).await;
     }
+}
+
+/// Frees the steps' lock, then closes the connection. The close alone frees
+/// it only once the server has ended the session, a moment after this
+/// returns, and a job started in that moment would be refused.
+async fn release(mut conn: PgConnection) {
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        .bind(LOCK.0)
+        .bind(LOCK.1)
+        .execute(&mut conn)
+        .await;
+    let _ = conn.close().await;
 }
 
 /// Carries out `step` as a step of the conversion, `what` in words. A step
