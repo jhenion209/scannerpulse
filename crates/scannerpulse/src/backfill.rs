@@ -85,11 +85,11 @@ pub async fn run(
     let mut queued = 0;
     let mut before = None;
     loop {
-        let (n, oldest) = queue::queue_past(&mut *conn, past, batch, before).await?;
+        let (n, last) = queue::queue_past(&mut *conn, past, batch, before).await?;
         if n == 0 {
             return Ok(queued);
         }
-        before = oldest;
+        before = last;
         queued += n;
         progress(queued);
     }

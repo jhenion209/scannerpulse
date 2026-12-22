@@ -370,7 +370,7 @@ async fn past_calls_are_counted_and_queued_in_batches(pool: PgPool) -> sqlx::Res
     };
     assert_eq!(queue::count_past(&pool, &past).await?, 1);
     let (n, oldest) = queue::queue_past(&pool, &past, 10, None).await?;
-    assert_eq!((n, oldest), (1, Some(ids[2].1)));
+    assert_eq!((n, oldest), (1, Some((ids[2].1, ids[2].0.0))));
     assert_eq!(
         queue::queue_past(&pool, &past, 10, oldest).await?,
         (0, None)
@@ -431,6 +431,47 @@ async fn again_takes_machine_transcribed_calls_but_never_a_person_s(
             .fetch_one(&pool)
             .await?;
     assert_eq!(human, 0, "a person's text is never queued");
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn again_takes_each_call_once_though_batches_are_transcribed_meanwhile(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let places = places(&pool).await;
+    let mut talkgroup = 0;
+    // Three of the five share an instant, and a batch of two ends among them.
+    for (n, minute) in [0, 1, 1, 1, 2].into_iter().enumerate() {
+        let at = utc(&format!("2031-01-15T18:0{minute}:00Z"));
+        (_, talkgroup) =
+            common::insert_call(&pool, places, &format!("{n}.mp3"), at, 2000, true).await;
+    }
+    let past = Past {
+        talkgroup_id: Some(talkgroup),
+        from: None,
+        until: None,
+        min_ms: 1000,
+        again: true,
+    };
+    let (mut taken, mut before) = (Vec::new(), None);
+    for _ in 0..5 {
+        let (n, last) = queue::queue_past(&pool, &past, 2, before).await?;
+        if n == 0 {
+            break;
+        }
+        before = last;
+        // Each batch is transcribed before the next is queued.
+        let calls: Vec<i64> =
+            sqlx::query_scalar("DELETE FROM transcription_queue RETURNING call_id")
+                .fetch_all(&pool)
+                .await?;
+        taken.extend(calls);
+    }
+    let every: Vec<i64> = sqlx::query_scalar("SELECT id FROM calls ORDER BY id")
+        .fetch_all(&pool)
+        .await?;
+    taken.sort_unstable();
+    assert_eq!(taken, every);
     Ok(())
 }
 

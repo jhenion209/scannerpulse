@@ -360,25 +360,30 @@ pub async fn count_past(db: impl PgExecutor<'_>, past: &Past) -> sqlx::Result<i6
         .await
 }
 
-/// Queues up to `batch` of those calls, newest first, from `before` back
-/// (`None`: from the newest); returns how many, and the oldest start it
-/// queued, which is the next call's `before`. Called again until it returns 0.
+/// Where a batch of `queue_past` ended: its last call's start and id.
+pub type Cursor = (DateTime<Utc>, i64);
+
+/// Queues up to `batch` of those calls, newest first, from before the call
+/// `before` (`None`: from the newest); returns how many, and the last call it
+/// queued, which is the next batch's `before`. Called again until it returns 0.
 pub async fn queue_past(
     db: impl PgExecutor<'_>,
     past: &Past,
     batch: i64,
-    before: Option<DateTime<Utc>>,
-) -> sqlx::Result<(u64, Option<DateTime<Utc>>)> {
-    // `<=`, not `<`: calls that share the cursor's instant and missed the last
-    // batch are still taken; the ones it queued are left out by NOT EXISTS.
-    let (n, oldest): (i64, Option<DateTime<Utc>>) = sqlx::query_as(&format!(
+    before: Option<Cursor>,
+) -> sqlx::Result<(u64, Option<Cursor>)> {
+    // The id too, not the start alone: calls that share the last one's instant
+    // are still taken, and with `again` the last one, which may have left the
+    // queue since, is not taken twice.
+    let (n, start, id): (i64, Option<DateTime<Utc>>, Option<i64>) = sqlx::query_as(&format!(
         "WITH queued AS ( \
            INSERT INTO transcription_queue (call_id, started_at, queued_at, next_try_at, state) \
            SELECT c.id, c.started_at, now(), now(), 'queued' {PAST} \
-             AND ($7::timestamptz IS NULL OR c.started_at <= $7) \
-           ORDER BY c.started_at DESC LIMIT $6 ON CONFLICT DO NOTHING \
-           RETURNING started_at) \
-         SELECT count(*), min(started_at) FROM queued"
+             AND ($7::timestamptz IS NULL OR (c.started_at, c.id) < ($7, $8)) \
+           ORDER BY c.started_at DESC, c.id DESC LIMIT $6 ON CONFLICT DO NOTHING \
+           RETURNING started_at, call_id) \
+         SELECT count(*), min(started_at), \
+                (SELECT call_id FROM queued ORDER BY started_at, call_id LIMIT 1) FROM queued"
     ))
     .bind(past.talkgroup_id)
     .bind(past.from)
@@ -386,10 +391,11 @@ pub async fn queue_past(
     .bind(past.min_ms)
     .bind(past.again)
     .bind(batch)
-    .bind(before)
+    .bind(before.map(|(start, _)| start))
+    .bind(before.map(|(_, id)| id))
     .fetch_one(db)
     .await?;
-    Ok((u64::try_from(n).unwrap_or(0), oldest))
+    Ok((u64::try_from(n).unwrap_or(0), start.zip(id)))
 }
 
 /// Keeps the servers' state for the admin page, and forgets servers that are
