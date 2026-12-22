@@ -353,12 +353,14 @@ pub async fn start_queue(
 /// The calls a queue job takes: those of one talkgroup, or with `None` the
 /// backlog of every talkgroup whose transcription is on; from the local day
 /// `from` and through the local day `to`, when given; at least the minimum
-/// length of the transcription settings, which must be on.
+/// length of the transcription settings, which must be on. With `again`,
+/// calls a machine already transcribed are taken too (see `queue::Past`).
 pub async fn queue_plan(
     conn: &mut PgConnection,
     talkgroup_id: Option<i32>,
     from: Option<chrono::NaiveDate>,
     to: Option<chrono::NaiveDate>,
+    again: bool,
 ) -> Result<crate::queue::Past, JobError> {
     use chrono::Datelike;
     if [from, to]
@@ -398,6 +400,7 @@ pub async fn queue_plan(
         from: from.map(start).transpose()?,
         until,
         min_ms: transcription.min_duration_ms,
+        again,
     })
 }
 
@@ -572,7 +575,11 @@ async fn queue_step(conn: &mut PgConnection, job: &Job, batch: i64) -> sqlx::Res
         .work
         .get("before")
         .and_then(|v| serde_json::from_value::<DateTime<Utc>>(v.clone()).ok());
-    let (n, oldest) = crate::queue::queue_past(&mut *conn, &past, batch, before).await?;
+    // A job begun before the id was kept goes on from every call of that
+    // instant, as it did then.
+    let id = job.work.get("before_id").and_then(|v| v.as_i64());
+    let before = before.map(|start| (start, id.unwrap_or(i64::MAX)));
+    let (n, last) = crate::queue::queue_past(&mut *conn, &past, batch, before).await?;
     let done = job.done + i64::try_from(n).unwrap_or(0);
     if n == 0 {
         return Ok(Outcome::Done(done, format!("queued {done} calls")));
@@ -580,7 +587,10 @@ async fn queue_step(conn: &mut PgConnection, job: &Job, batch: i64) -> sqlx::Res
     Ok(Outcome::More {
         done,
         total: job.total.map(|total| total.max(done)),
-        work: serde_json::json!({ "before": oldest }),
+        work: serde_json::json!({
+            "before": last.map(|(start, _)| start),
+            "before_id": last.map(|(_, id)| id),
+        }),
         message: format!("queued {}", progress(done, job.total.map(|t| t.max(done)))),
     })
 }

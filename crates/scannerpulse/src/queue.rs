@@ -118,6 +118,19 @@ pub async fn write(
     .fetch_optional(&mut *tx)
     .await?;
     let text = text.trim();
+    if origin.as_deref() == Some("machine") {
+        // A call transcribed again: the text it replaces is kept, so a worse
+        // model's run can be undone.
+        sqlx::query(
+            "INSERT INTO transcripts_replaced (call_id, started_at, text, model, updated_at) \
+             SELECT call_id, started_at, text, model, updated_at FROM transcripts \
+             WHERE call_id = $1 AND started_at = $2 AND origin = 'machine'",
+        )
+        .bind(call.0)
+        .bind(call.1)
+        .execute(&mut *tx)
+        .await?;
+    }
     let written = if origin.as_deref() == Some("human") {
         Written::KeptHuman
     } else if text.is_empty() {
@@ -308,13 +321,18 @@ pub async fn retry_failed(db: impl PgExecutor<'_>) -> sqlx::Result<u64> {
 /// What `count_past` and `queue_past` take: the past calls that were never
 /// tried, at least `min_ms` long, of one talkgroup, or with no talkgroup of
 /// every talkgroup whose transcription is on (the backlog); from `from`, and
-/// until before `until`, when they are set.
+/// until before `until`, when they are set. With `again`, also the calls
+/// already transcribed by a machine (text or no speech), to transcribe them
+/// again; a call with a person's text is never taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Past {
     pub talkgroup_id: Option<i32>,
     pub from: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
     pub min_ms: i32,
+    /// Jobs queued before this field existed read as `false`.
+    #[serde(default)]
+    pub again: bool,
 }
 
 const PAST: &str = "FROM calls c \
@@ -322,7 +340,11 @@ const PAST: &str = "FROM calls c \
             OR ($1::int IS NULL AND c.talkgroup_id IN (SELECT id FROM talkgroups WHERE transcribe))) \
        AND ($2::timestamptz IS NULL OR c.started_at >= $2) \
        AND ($3::timestamptz IS NULL OR c.started_at < $3) \
-       AND c.transcript_state = 'untried' AND c.duration_ms >= $4 \
+       AND (c.transcript_state = 'untried' \
+            OR ($5 AND NOT EXISTS (SELECT 1 FROM transcripts h \
+                                   WHERE h.call_id = c.id AND h.started_at = c.started_at \
+                                     AND h.origin = 'human'))) \
+       AND c.duration_ms >= $4 \
        AND NOT EXISTS (SELECT 1 FROM transcription_queue q \
                        WHERE q.call_id = c.id AND q.started_at = c.started_at)";
 
@@ -333,39 +355,47 @@ pub async fn count_past(db: impl PgExecutor<'_>, past: &Past) -> sqlx::Result<i6
         .bind(past.from)
         .bind(past.until)
         .bind(past.min_ms)
+        .bind(past.again)
         .fetch_one(db)
         .await
 }
 
-/// Queues up to `batch` of those calls, newest first, from `before` back
-/// (`None`: from the newest); returns how many, and the oldest start it
-/// queued, which is the next call's `before`. Called again until it returns 0.
+/// Where a batch of `queue_past` ended: its last call's start and id.
+pub type Cursor = (DateTime<Utc>, i64);
+
+/// Queues up to `batch` of those calls, newest first, from before the call
+/// `before` (`None`: from the newest); returns how many, and the last call it
+/// queued, which is the next batch's `before`. Called again until it returns 0.
 pub async fn queue_past(
     db: impl PgExecutor<'_>,
     past: &Past,
     batch: i64,
-    before: Option<DateTime<Utc>>,
-) -> sqlx::Result<(u64, Option<DateTime<Utc>>)> {
-    // `<=`, not `<`: calls that share the cursor's instant and missed the last
-    // batch are still taken; the ones it queued are left out by NOT EXISTS.
-    let (n, oldest): (i64, Option<DateTime<Utc>>) = sqlx::query_as(&format!(
+    before: Option<Cursor>,
+) -> sqlx::Result<(u64, Option<Cursor>)> {
+    // The id too, not the start alone: calls that share the last one's instant
+    // are still taken, and with `again` the last one, which may have left the
+    // queue since, is not taken twice.
+    let (n, start, id): (i64, Option<DateTime<Utc>>, Option<i64>) = sqlx::query_as(&format!(
         "WITH queued AS ( \
            INSERT INTO transcription_queue (call_id, started_at, queued_at, next_try_at, state) \
            SELECT c.id, c.started_at, now(), now(), 'queued' {PAST} \
-             AND ($6::timestamptz IS NULL OR c.started_at <= $6) \
-           ORDER BY c.started_at DESC LIMIT $5 ON CONFLICT DO NOTHING \
-           RETURNING started_at) \
-         SELECT count(*), min(started_at) FROM queued"
+             AND ($7::timestamptz IS NULL OR (c.started_at, c.id) < ($7, $8)) \
+           ORDER BY c.started_at DESC, c.id DESC LIMIT $6 ON CONFLICT DO NOTHING \
+           RETURNING started_at, call_id) \
+         SELECT count(*), min(started_at), \
+                (SELECT call_id FROM queued ORDER BY started_at, call_id LIMIT 1) FROM queued"
     ))
     .bind(past.talkgroup_id)
     .bind(past.from)
     .bind(past.until)
     .bind(past.min_ms)
+    .bind(past.again)
     .bind(batch)
-    .bind(before)
+    .bind(before.map(|(start, _)| start))
+    .bind(before.map(|(_, id)| id))
     .fetch_one(db)
     .await?;
-    Ok((u64::try_from(n).unwrap_or(0), oldest))
+    Ok((u64::try_from(n).unwrap_or(0), start.zip(id)))
 }
 
 /// Keeps the servers' state for the admin page, and forgets servers that are

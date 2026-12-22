@@ -888,9 +888,13 @@ already set in the environment wins. So far:
   jobs, which the host holding the lease runs one at a time, a step at a
   time: a stop takes effect between steps, and after a failover the other
   host resumes a job where it was. `jobs queue [--talkgroup SYSTEM/NUMBER]
-  [--from DAY] [--to DAY] [--yes]` queues past calls for transcription (one
-  talkgroup's, or the backlog of every talkgroup whose transcription is on),
-  and `jobs asr-run --set NAME --server URL --model MODEL [--prompt-file
+  [--from DAY] [--to DAY] [--again] [--yes]` queues past calls for
+  transcription (one talkgroup's, or the backlog of every talkgroup whose
+  transcription is on). With `--again` it also takes calls a machine already
+  transcribed, to transcribe them with today's settings; a call with text a
+  person wrote is never taken. The machine text each call had is kept in the
+  table `transcripts_replaced`, so a run can be undone. Score the new settings
+  on labeled calls (`asr run`) before transcribing months again. `jobs asr-run --set NAME --server URL --model MODEL [--prompt-file
   FILE] [--api API] [--locale LOCALE]` is `asr run` as a job.
 - While the setting `maintenance.enabled` is true, ingest's filing,
   transcription and jobs pause on every host (requests under way finish) and
