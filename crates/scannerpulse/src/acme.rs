@@ -279,6 +279,9 @@ impl ResolvesServerCert for Certs {
 /// The web's TLS settings: `certs` chooses the certificate, and the ALPN
 /// list adds `acme-tls/1` to HTTP's.
 pub fn server_config(certs: Arc<Certs>) -> rustls::ServerConfig {
+    // The replacement takes a provider by name, and ring's is deprecated too:
+    // it has no post-quantum key exchange. Moving to aws-lc-rs ends both.
+    #[allow(deprecated)]
     let mut config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_cert_resolver(certs);

@@ -215,6 +215,7 @@ impl rustls::client::danger::ServerCertVerifier for Anything {
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
+    #[allow(deprecated)]
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         rustls::crypto::ring::default_provider()
             .signature_verification_algorithms
@@ -233,6 +234,7 @@ fn shown(certs: &Arc<Certs>, name: &str, alpn: &[u8]) -> (Vec<u8>, Option<Vec<u8
         let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), tcp);
         let _ = tls.read(&mut [0u8; 1]);
     });
+    #[allow(deprecated)]
     let mut client = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Anything))
