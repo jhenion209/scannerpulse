@@ -88,7 +88,7 @@ pub async fn queue_preview(
     Query(ask): Query<QueueAsk>,
 ) -> Result<Json<Value>, ApiError> {
     let mut conn = state.pool.acquire().await?;
-    let past = jobs::queue_plan(&mut conn, ask.talkgroup_id, ask.from, ask.to).await?;
+    let past = jobs::queue_plan(&mut conn, ask.talkgroup_id, ask.from, ask.to, false).await?;
     let count = crate::queue::count_past(&mut *conn, &past).await?;
     Ok(Json(json!({"count": count, "min_ms": past.min_ms})))
 }
@@ -100,7 +100,7 @@ pub async fn queue_start(
     Json(ask): Json<QueueAsk>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut conn = state.pool.acquire().await?;
-    let past = jobs::queue_plan(&mut conn, ask.talkgroup_id, ask.from, ask.to).await?;
+    let past = jobs::queue_plan(&mut conn, ask.talkgroup_id, ask.from, ask.to, false).await?;
     let (id, count) = jobs::start_queue(&mut conn, &past, &admin.0.login).await?;
     admin
         .record(&state, format!("started job {id}: queue {count} calls"))

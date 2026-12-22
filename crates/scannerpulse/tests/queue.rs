@@ -366,6 +366,7 @@ async fn past_calls_are_counted_and_queued_in_batches(pool: PgPool) -> sqlx::Res
         from: Some(utc("2031-01-15T00:00:00Z")),
         until: Some(utc("2031-01-16T00:00:00Z")),
         min_ms: 1000,
+        again: false,
     };
     assert_eq!(queue::count_past(&pool, &past).await?, 1);
     let (n, oldest) = queue::queue_past(&pool, &past, 10, None).await?;
@@ -376,6 +377,108 @@ async fn past_calls_are_counted_and_queued_in_batches(pool: PgPool) -> sqlx::Res
     );
     assert_eq!(queue::queue_past(&pool, &past, 10, None).await?, (0, None));
     assert_eq!(queue::count_past(&pool, &past).await?, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn again_takes_machine_transcribed_calls_but_never_a_person_s(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let places = places(&pool).await;
+    let mut ids = Vec::new();
+    for minute in 0..4 {
+        let at = utc(&format!("2031-01-15T18:0{minute}:00Z"));
+        let (id, talkgroup) =
+            common::insert_call(&pool, places, &format!("{minute}.mp3"), at, 2000, true).await;
+        ids.push((id, at, talkgroup));
+    }
+    // untried, machine text, no speech, a person's text
+    for (i, state, origin) in [
+        (1, "text", "machine"),
+        (2, "no_speech", ""),
+        (3, "text", "human"),
+    ] {
+        sqlx::query("UPDATE calls SET transcript_state = $2 WHERE id = $1")
+            .bind(ids[i].0)
+            .bind(state)
+            .execute(&pool)
+            .await?;
+        if !origin.is_empty() {
+            sqlx::query(
+                "INSERT INTO transcripts (call_id, started_at, text, origin) VALUES ($1, $2, 'x', $3)",
+            )
+            .bind(ids[i].0)
+            .bind(ids[i].1)
+            .bind(origin)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    let mut past = Past {
+        talkgroup_id: Some(ids[0].2),
+        from: None,
+        until: None,
+        min_ms: 1000,
+        again: false,
+    };
+    assert_eq!(queue::count_past(&pool, &past).await?, 1);
+    past.again = true;
+    assert_eq!(queue::count_past(&pool, &past).await?, 3);
+    assert_eq!(queue::queue_past(&pool, &past, 10, None).await?.0, 3);
+    let human: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM transcription_queue WHERE call_id = $1")
+            .bind(ids[3].0)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(human, 0, "a person's text is never queued");
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn transcribing_again_keeps_the_text_it_replaces(pool: PgPool) -> sqlx::Result<()> {
+    common::hold_lease(&pool, HOLDER).await;
+    let call = queued_call(&pool, "2031-01-15T18:00:00Z").await;
+    sqlx::query("DELETE FROM transcription_queue")
+        .execute(&pool)
+        .await?;
+    let mut conn = pool.acquire().await?;
+    let mut write = async |text: &str, model: &str| {
+        enqueue(&pool, call).await;
+        queue::write(&mut conn, HOLDER, call, &file(call), text, model)
+            .await
+            .unwrap()
+    };
+    let kept = async || -> Vec<(String, Option<String>)> {
+        sqlx::query_as("SELECT text, model FROM transcripts_replaced ORDER BY replaced_at, text")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        write("Engine 5 responding.", "model-a").await,
+        Written::Text
+    );
+    assert!(
+        kept().await.is_empty(),
+        "a first transcript replaces nothing"
+    );
+    assert_eq!(
+        write("Engine 15 responding.", "model-b").await,
+        Written::Text
+    );
+    assert_eq!(
+        kept().await,
+        vec![(
+            "Engine 5 responding.".to_string(),
+            Some("model-a".to_string())
+        )]
+    );
+    assert_eq!(write("  ", "model-c").await, Written::NoSpeech);
+    assert_eq!(
+        kept().await.len(),
+        2,
+        "text that no speech replaces is kept too"
+    );
     Ok(())
 }
 

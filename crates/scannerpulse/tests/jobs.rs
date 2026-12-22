@@ -140,6 +140,7 @@ fn past(talkgroup: Option<i32>) -> Past {
         from: None,
         until: None,
         min_ms: 1000,
+        again: false,
     }
 }
 

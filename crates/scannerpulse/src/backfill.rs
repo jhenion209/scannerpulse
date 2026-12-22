@@ -62,6 +62,7 @@ pub async fn plan(
             zone,
         )?),
         min_ms,
+        again: false,
     };
     let count = queue::count_past(&mut *conn, &past)
         .await

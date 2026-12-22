@@ -87,7 +87,7 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse ratings report [--since DAY]
        scannerpulse jobs list
        scannerpulse jobs show|stop ID
-       scannerpulse jobs queue [--talkgroup SYSTEM/NUMBER] [--from DAY] [--to DAY] [--yes]
+       scannerpulse jobs queue [--talkgroup SYSTEM/NUMBER] [--from DAY] [--to DAY] [--again] [--yes]
        scannerpulse jobs asr-run --set NAME --server URL --model MODEL [--prompt-file FILE]
                                  [--api openai|azure-openai|azure-speech] [--locale LOCALE]
        scannerpulse cert make --cert FILE --key FILE NAME...
@@ -588,6 +588,7 @@ enum Jobs {
         talkgroup: Option<String>,
         from: Option<String>,
         to: Option<String>,
+        again: bool,
         yes: bool,
     },
     AsrRun {
@@ -607,11 +608,17 @@ fn parse_jobs(args: &[&str]) -> Option<Jobs> {
         ["show", id] => id.parse().ok().map(Jobs::Show),
         ["stop", id] => id.parse().ok().map(Jobs::Stop),
         ["queue", rest @ ..] => {
-            let found = flags(rest, &[], &["--talkgroup", "--from", "--to"], &["--yes"])?;
+            let found = flags(
+                rest,
+                &[],
+                &["--talkgroup", "--from", "--to"],
+                &["--again", "--yes"],
+            )?;
             Some(Jobs::Queue {
                 talkgroup: text(&found, "--talkgroup"),
                 from: text(&found, "--from"),
                 to: text(&found, "--to"),
+                again: found.contains_key("--again"),
                 yes: found.contains_key("--yes"),
             })
         }
@@ -3022,6 +3029,7 @@ async fn jobs_command(command: Jobs) -> CommandResult {
             talkgroup,
             from,
             to,
+            again,
             yes,
         } => {
             let talkgroup_id = match &talkgroup {
@@ -3048,13 +3056,20 @@ async fn jobs_command(command: Jobs) -> CommandResult {
                     })
                     .transpose()
             };
-            let past = jobs::queue_plan(&mut conn, talkgroup_id, day(&from)?, day(&to)?).await?;
+            let past =
+                jobs::queue_plan(&mut conn, talkgroup_id, day(&from)?, day(&to)?, again).await?;
             let count = scannerpulse::queue::count_past(&mut conn, &past).await?;
             let which = talkgroup
                 .as_deref()
                 .unwrap_or("the talkgroups whose transcription is on");
+            let tried = if again {
+                "were never tried or were transcribed by a machine (the machine text they have \
+                 is kept in transcripts_replaced)"
+            } else {
+                "were never tried"
+            };
             println!(
-                "{count} calls of {which} were never tried and are at least {} ms long",
+                "{count} calls of {which} {tried} and are at least {} ms long",
                 past.min_ms
             );
             if count == 0 {
@@ -4623,6 +4638,7 @@ mod tests {
                 talkgroup: None,
                 from: None,
                 to: None,
+                again: false,
                 yes: true
             }))
         );
@@ -4639,6 +4655,7 @@ mod tests {
                 talkgroup: Some("SYSA/7".into()),
                 from: Some("2031-01-01".into()),
                 to: None,
+                again: false,
                 yes: false
             }))
         );
@@ -4647,6 +4664,10 @@ mod tests {
             None
         );
         assert_eq!(parse(&["jobs", "queue", "--day", "x"]), None);
+        assert!(matches!(
+            parse(&["jobs", "queue", "--again"]),
+            Some(Command::Jobs(Jobs::Queue { again: true, .. }))
+        ));
     }
 
     #[test]

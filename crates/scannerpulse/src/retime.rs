@@ -249,8 +249,9 @@ impl RetimeWork {
 }
 
 /// The tables whose rows key on a call's `(call_id, started_at)`.
-const REFERRERS: [&str; 6] = [
+const REFERRERS: [&str; 7] = [
     "transcripts",
+    "transcripts_replaced",
     "transcript_labels",
     "transcription_queue",
     "eval_calls",
