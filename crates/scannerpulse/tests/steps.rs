@@ -96,6 +96,37 @@ async fn a_step_is_refused_while_a_job_that_changes_archive_files_waits_or_runs(
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_ended_or_refused_step_has_freed_its_lock(pool: PgPool) {
+    // A closed session drops its temporary tables before it frees its locks.
+    // Many of them make that moment long enough to be seen every time.
+    sqlx::raw_sql(
+        "CREATE FUNCTION slow_to_close() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           FOR i IN 1..300 LOOP \
+             EXECUTE format('CREATE TEMP TABLE IF NOT EXISTS slow_%s (a text)', i); \
+           END LOOP; RETURN NULL; END $$; \
+         CREATE TRIGGER slow_to_close AFTER DELETE ON conversion_steps \
+           FOR EACH STATEMENT EXECUTE FUNCTION slow_to_close()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let options = pool.connect_options();
+    let step = Step::begin(&options, "the archive's switch", "ann")
+        .await
+        .unwrap();
+    step.end().await;
+    let id = create(&pool, Kind::Move, "cy")
+        .await
+        .expect("an ended step holds no job back");
+    let refused = Step::begin(&options, "the archive's switch", "ann").await;
+    assert!(refused.is_err());
+    set_state(&pool, id, "done").await;
+    create(&pool, Kind::Move, "cy")
+        .await
+        .expect("a refused step holds no job back");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_step_that_died_frees_the_jobs_and_its_row_is_forgotten(pool: PgPool) {
     let options = pool.connect_options();
     let step = Step::begin(&options, "the archive's switch", "ann")
