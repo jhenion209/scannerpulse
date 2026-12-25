@@ -157,7 +157,8 @@ pub struct Tried {
 
 impl Tried {
     pub fn seconds_per_call(&self) -> Option<f64> {
-        (self.candidate.calls > 0).then(|| self.elapsed.as_secs_f64() / self.candidate.calls as f64)
+        (self.candidate.calls > 0)
+            .then_some(self.elapsed.as_secs_f64() / self.candidate.calls as f64)
     }
 }
 
