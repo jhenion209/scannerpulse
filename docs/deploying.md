@@ -248,6 +248,10 @@ address. ScannerPulse then reads each visitor's own address from the proxy's
 `X-Forwarded-For`. Without it, every visitor appears to come from the proxy,
 and one visitor's failed sign-ins lock everyone out.
 
+The proxy can also add a menu of the site's other pages to both top bars: have
+it serve `/_apps/menu.js`, a JavaScript module that defines the element
+`<apps-menu>`. Without that file nothing shows.
+
 In the examples below, the two ScannerPulse machines are `192.0.2.11` and
 `192.0.2.12`, serving on port 443. The proxy's own certificate is
 `/etc/ssl/sp/site.crt` and its key `/etc/ssl/sp/site.key`; for HAProxy the two

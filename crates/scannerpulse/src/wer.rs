@@ -120,7 +120,7 @@ impl Score {
 
     /// The word error rate; `None` while the texts have no word.
     pub fn wer(&self) -> Option<f64> {
-        (self.words > 0).then(|| self.errors as f64 / self.words as f64)
+        (self.words > 0).then_some(self.errors as f64 / self.words as f64)
     }
 
     /// One line: the rate, its counts, and the calls labeled silent.

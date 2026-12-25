@@ -102,6 +102,7 @@
       <button type="button" class="out" onclick={leave}>Sign out</button>
       <ThemeSwitch bind:theme={prefs.theme} />
       <a class="calls" href="/">Calls</a>
+      <apps-menu></apps-menu>
     </header>
     <nav id="areas" class="side" aria-label="Admin areas">
       {#each AREAS as item (item.id)}
@@ -141,6 +142,7 @@
   .spacer { flex: 1; }
   .who { overflow-wrap: anywhere; }
   .calls { color: var(--bar-text); }
+  apps-menu:not(:defined) { display: none; }
   .side {
     grid-area: side; display: flex; flex-direction: column; gap: 0.15rem;
     padding: 0.75rem 0.5rem 0.75rem max(0.5rem, var(--safe-left));
