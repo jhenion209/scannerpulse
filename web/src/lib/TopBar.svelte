@@ -50,6 +50,7 @@
   <StatusChips />
   <ThemeSwitch bind:theme />
   <a class="admin" href="/admin">Admin</a>
+  <apps-menu></apps-menu>
 </header>
 
 <style>
@@ -77,6 +78,7 @@
   .skip { position: absolute; left: -999px; top: 0.5rem; z-index: 40; padding: 0.4rem 0.7rem; border-radius: 4px; background: var(--bg); color: var(--accent); }
   .skip:focus { left: 0.5rem; }
   .admin { color: var(--bar-text); }
+  apps-menu:not(:defined) { display: none; }
   @media print { .bar { display: none !important; } }
   /* A phone keeps the Search button; the panel has the words field. */
   @media (max-width: 760px) { .find input { display: none; } }
