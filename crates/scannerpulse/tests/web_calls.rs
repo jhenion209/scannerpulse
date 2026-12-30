@@ -290,3 +290,51 @@ async fn every_read_of_the_list_stops_at_the_time_limit(pool: PgPool) {
     .expect("the count stops at its limit");
     assert_eq!(code(count.unwrap_err()).as_deref(), Some("57014"));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_machine_text_it_was_not_sure_of_is_unclear_until_a_person_corrects_it(pool: PgPool) {
+    use scannerpulse::{queue, transcripts};
+    common::hold_lease(&pool, "host-a").await;
+    let tg = talkgroup(&pool, "SYSA", 1).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let mut made = Vec::new();
+    for (minute, confidence) in [(0, Some(-0.51)), (1, Some(-0.5)), (2, None)] {
+        let id = call(&pool, tg, at(minute), None).await;
+        let file: String = sqlx::query_scalar("SELECT rel_path FROM calls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let key = (id, at(minute));
+        queue::write(&mut conn, "host-a", key, &file, "Engine", "m", confidence)
+            .await
+            .unwrap();
+        made.push(id);
+    }
+    let unclear = async |uri: &str| -> Vec<i64> {
+        let (status, answer) = get(&pool, uri).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["calls"].as_array().unwrap().len(), 3);
+        answer["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["unclear"].as_bool().unwrap())
+            .map(|c| c["id"].as_i64().unwrap())
+            .collect()
+    };
+    let detail = format!("/api/calls/{}", made[0]);
+    for uri in ["/api/calls?size=10", "/api/calls?size=10&q=engine"] {
+        assert_eq!(unclear(uri).await, [made[0]], "{uri}");
+    }
+    assert_eq!(get(&pool, &detail).await.1["unclear"], true);
+
+    let key = (made[0], at(0));
+    assert!(
+        transcripts::correct(&mut conn, key, "Engine 5", None)
+            .await
+            .unwrap()
+    );
+    assert!(unclear("/api/calls?size=10").await.is_empty());
+    assert_eq!(get(&pool, &detail).await.1["unclear"], false);
+}

@@ -49,6 +49,7 @@ async fn a_correction_keeps_the_machine_s_first_output_beside_it(pool: PgPool) -
         "a.mp3",
         "Engine five on seen",
         "model-x",
+        None,
     )
     .await
     .unwrap();
@@ -112,6 +113,7 @@ async fn a_correction_keeps_the_machine_s_first_output_beside_it(pool: PgPool) -
         "a.mp3",
         "something else",
         "model-x",
+        None,
     )
     .await
     .unwrap();
@@ -153,9 +155,17 @@ async fn an_edit_keeps_the_model_that_wrote_the_first_text(pool: PgPool) -> sqlx
     common::hold_lease(&pool, HOLDER).await;
     let call = call(&pool).await;
     let mut conn = pool.acquire().await?;
-    queue::write(&mut conn, HOLDER, call, "a.mp3", "Engine five", "model-x")
-        .await
-        .unwrap();
+    queue::write(
+        &mut conn,
+        HOLDER,
+        call,
+        "a.mp3",
+        "Engine five",
+        "model-x",
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(transcripts::correct(&mut conn, call, "Engine 5", None).await?);
     assert_eq!(model(&pool).await.as_deref(), Some("model-x"));

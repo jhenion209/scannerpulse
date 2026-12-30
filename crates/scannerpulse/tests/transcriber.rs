@@ -95,6 +95,21 @@ async fn queued(pool: &PgPool) -> Vec<(i64, i16, String)> {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn how_sure_the_server_was_is_kept_with_the_text(pool: PgPool) -> sqlx::Result<()> {
+    let server = FakeAsr::start(vec![Answer::Raw(
+        r#"{"text": "Engine 5.", "segments": [{"start": 0, "end": 2, "avg_logprob": -0.75}]}"#,
+    )]);
+    let (_root, _fence, mut t, _calls) = site(&pool, 1, &server.url, 1).await;
+    assert_eq!(t.fill().await?, 1);
+    one(&mut t).await;
+    let kept: Option<f32> = sqlx::query_scalar("SELECT confidence FROM transcripts")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(kept, Some(-0.75));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_queued_call_is_sent_and_its_text_written(pool: PgPool) -> sqlx::Result<()> {
     let server = FakeAsr::start(vec![Answer::Text("Engine 5 responding.")]);
     let (_root, _fence, mut t, calls) = site(&pool, 1, &server.url, 1).await;

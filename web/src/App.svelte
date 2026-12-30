@@ -274,8 +274,8 @@
   let editing = $state<Call | null>(null);
 
   function saved(id: number, transcript: string, origin: string) {
-    setText({ type: 'transcript', id, talkgroup_id: null, transcript, origin });
-    if (shared.call?.id === id) shared.call = { ...shared.call, transcript, origin };
+    setText({ type: 'transcript', id, talkgroup_id: null, transcript, origin, unclear: false });
+    if (shared.call?.id === id) shared.call = { ...shared.call, transcript, origin, unclear: false };
     tell('The text is saved.');
   }
 

@@ -81,10 +81,10 @@ pub enum Written {
     Moved,
 }
 
-/// Writes the machine's `text` for `call`, heard in its file `rel_path`, and
-/// takes the call out of the queue, in one fenced transaction. A transcript
-/// that a person wrote is never replaced. Announces the transcript on
-/// `scannerpulse_transcripts`.
+/// Writes the machine's `text` for `call`, heard in its file `rel_path`, with
+/// how sure the machine was of it, and takes the call out of the queue, in one
+/// fenced transaction. A transcript that a person wrote is never replaced.
+/// Announces the transcript on `scannerpulse_transcripts`.
 pub async fn write(
     conn: &mut PgConnection,
     holder: &str,
@@ -92,6 +92,7 @@ pub async fn write(
     rel_path: &str,
     text: &str,
     model: &str,
+    confidence: Option<f32>,
 ) -> Result<Written, RecordError> {
     let mut tx = store::fenced(conn, holder).await?;
     // A person's save takes this lock first, so the two are taken in turn.
@@ -122,8 +123,9 @@ pub async fn write(
         // A call transcribed again: the text it replaces is kept, so a worse
         // model's run can be undone.
         sqlx::query(
-            "INSERT INTO transcripts_replaced (call_id, started_at, text, model, updated_at) \
-             SELECT call_id, started_at, text, model, updated_at FROM transcripts \
+            "INSERT INTO transcripts_replaced \
+             (call_id, started_at, text, model, updated_at, confidence) \
+             SELECT call_id, started_at, text, model, updated_at, confidence FROM transcripts \
              WHERE call_id = $1 AND started_at = $2 AND origin = 'machine'",
         )
         .bind(call.0)
@@ -144,16 +146,19 @@ pub async fn write(
         Written::NoSpeech
     } else {
         let done = sqlx::query(
-            "INSERT INTO transcripts (call_id, started_at, text, origin, model, updated_at) \
-             VALUES ($1, $2, $3, 'machine', $4, now()) \
+            "INSERT INTO transcripts \
+             (call_id, started_at, text, origin, model, updated_at, confidence) \
+             VALUES ($1, $2, $3, 'machine', $4, now(), $5) \
              ON CONFLICT (call_id, started_at) DO UPDATE \
-             SET text = EXCLUDED.text, model = EXCLUDED.model, updated_at = now() \
+             SET text = EXCLUDED.text, model = EXCLUDED.model, updated_at = now(), \
+                 confidence = EXCLUDED.confidence \
              WHERE transcripts.origin = 'machine'",
         )
         .bind(call.0)
         .bind(call.1)
         .bind(text)
         .bind(model)
+        .bind(confidence)
         .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {

@@ -199,7 +199,7 @@ pub async fn try_one(client: &Client, call: &Labeled, candidate: &Candidate<'_>)
         }
     };
     match answer {
-        Ok(text) => Tried1::Text(text, started.elapsed()),
+        Ok(heard) => Tried1::Text(heard.text, started.elapsed()),
         Err(AsrError::Server(why) | AsrError::Call(why)) => Tried1::NoAnswer(why),
         Err(AsrError::Audio(why)) => Tried1::Unreadable(why),
     }

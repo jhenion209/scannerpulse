@@ -127,6 +127,16 @@ pub struct Request<'a> {
     pub timeout: Duration,
 }
 
+/// What a server heard in a call.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Heard {
+    /// Trimmed; empty when the server heard no speech.
+    pub text: String,
+    /// The mean log probability of the words, 0 or below (nearer 0 is surer);
+    /// `None` when the server does not say.
+    pub confidence: Option<f32>,
+}
+
 /// Why a request gave no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AsrError {
@@ -168,14 +178,33 @@ impl Client {
         Client { http, keys }
     }
 
-    /// Transcribes `audio`, the bytes of the file named `file_name`; returns
-    /// the text, trimmed (empty when the server heard no speech).
+    /// Transcribes `audio`, the bytes of the file named `file_name`.
+    ///
+    /// An OpenAI-compatible server is asked for `verbose_json`, the answer
+    /// that says how sure it was. Some models refuse that format, so a call
+    /// refused with it is asked once more without it before it is blamed.
     pub async fn transcribe(
         &self,
         request: &Request<'_>,
         file_name: &str,
         audio: Vec<u8>,
-    ) -> Result<String, AsrError> {
+    ) -> Result<Heard, AsrError> {
+        if request.api != Api::Openai {
+            return self.ask(request, file_name, audio, false).await;
+        }
+        match self.ask(request, file_name, audio.clone(), true).await {
+            Err(AsrError::Call(_)) => self.ask(request, file_name, audio, false).await,
+            other => other,
+        }
+    }
+
+    async fn ask(
+        &self,
+        request: &Request<'_>,
+        file_name: &str,
+        audio: Vec<u8>,
+        verbose: bool,
+    ) -> Result<Heard, AsrError> {
         let file = Part::bytes(audio)
             .file_name(file_name.to_string())
             .mime_str("audio/mpeg")
@@ -197,6 +226,9 @@ impl Client {
                 }
                 if let Some(prompt) = request.prompt {
                     form = form.text("prompt", prompt.to_string());
+                }
+                if verbose {
+                    form = form.text("response_format", "verbose_json");
                 }
                 form
             }
@@ -238,14 +270,15 @@ impl Client {
         if !status.is_success() {
             return Err(AsrError::Server(format!("{status}: {}", excerpt(&body))));
         }
-        let text = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
+        let value = serde_json::from_slice::<serde_json::Value>(&body).ok();
+        let text = value
+            .as_ref()
             .and_then(|value| match request.api {
                 Api::Openai | Api::AzureOpenai => value
                     .get("text")
                     .and_then(|t| t.as_str())
                     .map(str::to_string),
-                Api::AzureSpeech => speech_text(&value),
+                Api::AzureSpeech => speech_text(value),
             })
             .ok_or_else(|| {
                 AsrError::Server(format!("an answer without text: {}", excerpt(&body)))
@@ -258,8 +291,30 @@ impl Client {
             }
             text.truncate(at);
         }
-        Ok(text.trim().to_string())
+        Ok(Heard {
+            text: text.trim().to_string(),
+            confidence: value.as_ref().and_then(confidence),
+        })
     }
+}
+
+/// The mean `avg_logprob` of a `verbose_json` answer's segments, each weighted
+/// by its length; `None` when no segment has one.
+fn confidence(value: &serde_json::Value) -> Option<f32> {
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for segment in value.get("segments")?.as_array()? {
+        let number = |key: &str| segment.get(key).and_then(|v| v.as_f64());
+        let Some(logprob) = number("avg_logprob") else {
+            continue;
+        };
+        // A segment without a length still counts a little.
+        let length = number("end").unwrap_or(0.0) - number("start").unwrap_or(0.0);
+        let weight = length.max(0.01);
+        sum += logprob * weight;
+        weights += weight;
+    }
+    let mean = (sum / weights) as f32;
+    mean.is_finite().then_some(mean)
 }
 
 /// Azure AI Speech's `definition` part: the locale and, when there are

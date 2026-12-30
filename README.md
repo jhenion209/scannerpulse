@@ -653,6 +653,12 @@ already set in the environment wins. So far:
     `en-US`) and gets the term list as its phrase list; the prompt and the
     language are not sent to it.
 
+  An `openai` server is asked for `verbose_json`, which says how sure it was
+  of its words; one that refuses the format is asked again without it. The
+  figure is kept with the transcript (`transcripts.confidence`), and a text
+  below -0.5 is marked **Unclear** on the page (`unclear` in the API): it is
+  likely wrong. The Azure APIs are not asked, so their texts are never marked.
+
   A server's own `model` is sent, and kept with its transcripts, in place of
   `transcription.model`. Only an Azure server's URL may have a query, and
   only `api-version` with a date. Each key goes to its own API's servers

@@ -6,7 +6,7 @@ import { addCall, liveApplies, liveUrl, newestId, setTranscript, wanted } from '
 const call = (id: number, more: Partial<Call> = {}): Call => ({
   id, started_at: '2026-10-15T12:00:00Z', duration_ms: 1000, talkgroup_id: 1, talkgroup: 101,
   talkgroup_name: 'Fire Dispatch', system: 'SYSA', site: null, radio_id: null, radio_alias: null,
-  transcript: null, origin: null, ...more,
+  transcript: null, origin: null, unclear: false, ...more,
 });
 const now = new Date('2026-10-15T12:00:00Z');
 
@@ -61,12 +61,12 @@ describe('a new call', () => {
 
 describe('a transcript', () => {
   it('is written into its row in place', () => {
-    const rows = setTranscript([call(2), call(1)], { type: 'transcript', id: 1, talkgroup_id: 1, transcript: 'engine 7', origin: 'human' });
-    expect(rows?.[1]).toMatchObject({ id: 1, transcript: 'engine 7', origin: 'human' });
+    const rows = setTranscript([call(2), call(1, { unclear: true })], { type: 'transcript', id: 1, talkgroup_id: 1, transcript: 'engine 7', origin: 'human', unclear: false });
+    expect(rows?.[1]).toMatchObject({ id: 1, transcript: 'engine 7', origin: 'human', unclear: false });
   });
 
   it('for a call not on the page changes nothing', () => {
-    expect(setTranscript([call(2)], { type: 'transcript', id: 5, talkgroup_id: 1, transcript: 'x', origin: 'machine' })).toBeNull();
+    expect(setTranscript([call(2)], { type: 'transcript', id: 5, talkgroup_id: 1, transcript: 'x', origin: 'machine', unclear: false })).toBeNull();
   });
 });
 

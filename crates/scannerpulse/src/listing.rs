@@ -62,6 +62,8 @@ pub struct Row {
     pub transcript: Option<String>,
     /// `machine` or `human`.
     pub origin: Option<String>,
+    /// The machine was not sure of its text (see `transcripts::unclear`).
+    pub unclear: bool,
 }
 
 impl Sortable for Row {
@@ -165,13 +167,17 @@ pub async fn page(
     } else {
         ("<", "DESC")
     };
-    const COLUMNS: &str = "SELECT c.id, c.started_at, c.duration_ms, c.talkgroup_id, \
+    const COLUMNS: &str = concat!(
+        "SELECT c.id, c.started_at, c.duration_ms, c.talkgroup_id, \
          t.number AS talkgroup, t.name AS talkgroup_name, s.name AS system, si.name AS site, \
-         c.radio_id, c.radio_alias, tr.text AS transcript, tr.origin";
+         c.radio_id, c.radio_alias, tr.text AS transcript, tr.origin, ",
+        crate::transcripts::unclear!()
+    );
     let build = || {
         if let Some(query) = text_query(filter) {
             let mut q = QueryBuilder::new(
-                "WITH hits AS MATERIALIZED (SELECT tr.call_id, tr.started_at, tr.text, tr.origin",
+                "WITH hits AS MATERIALIZED (SELECT tr.call_id, tr.started_at, tr.text, tr.origin, \
+                 tr.confidence",
             );
             push_transcripts(&mut q, filter, query);
             if let Some(after) = after {

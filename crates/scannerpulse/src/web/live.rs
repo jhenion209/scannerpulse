@@ -43,6 +43,7 @@ pub enum Event {
         talkgroup_id: Option<i32>,
         transcript: Option<String>,
         origin: Option<String>,
+        unclear: bool,
     },
     /// Events were lost: the page reads its list again.
     Resync,
@@ -112,14 +113,17 @@ async fn listen(pool: &PgPool, feed: &Feed, lost: bool) -> sqlx::Result<()> {
     }
 }
 
-const ROW: &str = "SELECT c.id, c.started_at, c.duration_ms, c.talkgroup_id, t.number AS talkgroup, \
+const ROW: &str = concat!(
+    "SELECT c.id, c.started_at, c.duration_ms, c.talkgroup_id, t.number AS talkgroup, \
      t.name AS talkgroup_name, s.name AS system, si.name AS site, c.radio_id, c.radio_alias, \
-     tr.text AS transcript, tr.origin \
-     FROM calls c \
+     tr.text AS transcript, tr.origin, ",
+    crate::transcripts::unclear!(),
+    " FROM calls c \
      LEFT JOIN talkgroups t ON t.id = c.talkgroup_id \
      LEFT JOIN systems s ON s.id = t.system_id \
      LEFT JOIN sites si ON si.id = c.site_id \
-     LEFT JOIN transcripts tr ON tr.call_id = c.id AND tr.started_at = c.started_at";
+     LEFT JOIN transcripts tr ON tr.call_id = c.id AND tr.started_at = c.started_at"
+);
 
 async fn call(pool: &PgPool, id: i64) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(&format!("{ROW} WHERE c.id = $1"))
@@ -134,6 +138,7 @@ async fn transcript(pool: &PgPool, id: i64) -> sqlx::Result<Option<Event>> {
         talkgroup_id: row.talkgroup_id,
         transcript: row.transcript,
         origin: row.origin,
+        unclear: row.unclear,
     }))
 }
 

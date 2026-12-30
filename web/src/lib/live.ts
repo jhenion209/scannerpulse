@@ -7,7 +7,7 @@ import { zonedInstant } from './format';
 
 export type LiveEvent =
   | { type: 'call'; call: Call }
-  | { type: 'transcript'; id: number; talkgroup_id: number | null; transcript: string | null; origin: string | null }
+  | { type: 'transcript'; id: number; talkgroup_id: number | null; transcript: string | null; origin: string | null; unclear: boolean }
   | { type: 'resync' };
 
 /** New calls join only the first page, while not paused, when the range
@@ -42,7 +42,7 @@ export function setTranscript(calls: Call[], event: Extract<LiveEvent, { type: '
   const at = calls.findIndex((c) => c.id === event.id);
   if (at < 0) return null;
   const rows = [...calls];
-  rows[at] = { ...rows[at], transcript: event.transcript, origin: event.origin };
+  rows[at] = { ...rows[at], transcript: event.transcript, origin: event.origin, unclear: event.unclear };
   return rows;
 }
 

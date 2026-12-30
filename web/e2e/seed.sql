@@ -31,6 +31,10 @@ SELECT c.id, c.started_at,
        'machine'
 FROM calls c WHERE c.transcript_state = 'text';
 
+-- One text the machine was not sure of, and one it was.
+UPDATE transcripts tr SET confidence = CASE c.rel_path WHEN 'e2e/call-7.mp3' THEN -0.9 ELSE -0.2 END
+FROM calls c WHERE c.id = tr.call_id AND c.rel_path IN ('e2e/call-7.mp3', 'e2e/call-9.mp3');
+
 INSERT INTO favorites (name) VALUES ('Fire and ambulance');
 INSERT INTO favorite_talkgroups (favorite_id, talkgroup_id)
 SELECT f.id, t.id FROM favorites f, talkgroups t WHERE t.number IN (101, 201);

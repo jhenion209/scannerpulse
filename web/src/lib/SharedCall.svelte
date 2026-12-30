@@ -2,6 +2,7 @@
   import type { CallDetail } from './api';
   import { callTime, seconds, source } from './format';
   import { siteZone } from './status.svelte';
+  import UnclearTag from './UnclearTag.svelte';
 
   let { call, error, onplay, onclose }: {
     call: CallDetail | null;
@@ -27,7 +28,7 @@
         {#if source(call)}<span>{source(call)}</span>{/if}
       </div>
     </div>
-    <p class="text">{call.transcript ?? 'No text'}</p>
+    <p class="text">{#if call.unclear}<UnclearTag />{' '}{/if}{call.transcript ?? 'No text'}</p>
   {:else if error}
     <p class="text">{error}</p>
   {:else}

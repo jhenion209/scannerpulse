@@ -13,7 +13,7 @@ import {
 const call = (more: Partial<Call> = {}): Call => ({
   id: 31015, started_at: '2026-10-15T12:00:00Z', duration_ms: 1000, talkgroup_id: 3, talkgroup: 101,
   talkgroup_name: 'Fire Dispatch', system: 'Metro', site: 'North', radio_id: 4021, radio_alias: null,
-  transcript: null, origin: 'human', ...more,
+  transcript: null, origin: 'human', unclear: false, ...more,
 });
 
 describe('the default columns', () => {
