@@ -9,8 +9,9 @@
 //! the call itself (4xx), or audio that cannot be read, counts against the
 //! call. After a lost lease nothing is written.
 //!
-//! A text with a street that was likely misheard is heard a second time, for
-//! its street notes (`streets`); whatever fails there, the first text stands.
+//! A call with a street that was likely misheard is heard a second time, to
+//! write the right one (`streets`); whatever fails there, the first text
+//! stands.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -372,10 +373,12 @@ async fn request(
                             ..request
                         };
                         if let Ok(second) = client.transcribe(&again, &name, audio).await {
-                            heard.text = streets::noted(&heard.text, &doubts, &second.text);
+                            heard.text = streets::corrected(&heard.text, &doubts, &second.text);
                         }
                     }
-                    Err(error) => log::warn(format!("no street notes for a call: {error}")),
+                    Err(error) => {
+                        log::warn(format!("the streets of a call were not checked: {error}"))
+                    }
                 }
             }
             result

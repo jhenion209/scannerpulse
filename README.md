@@ -663,10 +663,9 @@ already set in the environment wins. So far:
   (a house number, a direction, a street) is looked up. When no such street
   has that number on that side of town but one that sounds alike does, the
   call is sent a second time with the likely addresses as the prompt. If that
-  gives the same street, the text gets a note behind the address:
-  `1200 North Larkmore Avenue [Larkmoor Ave?]`. The heard words stay, a search
-  finds the call by either name, and scoring (`asr report`) leaves the note
-  out. Transcripts written before stay as they are.
+  gives the same street, its name is written in place of the heard one:
+  `1200 North Larkmore Avenue` becomes `1200 North Larkmoor Avenue`.
+  Transcripts written before stay as they are.
 
   A server's own `model` is sent, and kept with its transcripts, in place of
   `transcription.model`. Only an Azure server's URL may have a query, and
@@ -690,8 +689,8 @@ already set in the environment wins. So far:
 - `transcribe --talkgroup SYSTEM/NUMBER --from DAY --to DAY [--yes]` queues the
   past calls of one talkgroup for transcription.
 - `streets` says how many streets the street list holds. `streets import
-  FILE...` replaces the list, and `streets remove` empties it, which ends the
-  street notes. The files are the US Census Bureau's address ranges, one a
+  FILE...` replaces the list, and `streets remove` empties it: street names
+  then stay as heard. The files are the US Census Bureau's address ranges, one a
   county: `tl_YYYY_SSCCC_addrfeat.zip` in
   `https://www2.census.gov/geo/tiger/TIGERYYYY/ADDRFEAT/`, where `SSCCC` is
   the state's and county's code. Unpack it and import the `.dbf`; give every

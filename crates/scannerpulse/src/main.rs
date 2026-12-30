@@ -164,7 +164,7 @@ favorites   list, set or remove the named favorite lists of talkgroups
 streets     the street list that misheard street names are checked against: how
             much it holds; replace it with the address ranges of the FILEs
             (the .dbf of each county's ADDRFEAT file from the US Census
-            Bureau); or remove it, which ends the street notes
+            Bureau); or remove it: the names then stay as heard
 viewers     list the open pages of every web host
 rescan      ask every running ingest to list its sources now
 recorder    the SDRTrunk folders calls are taken from: list them; add one,
@@ -2263,7 +2263,7 @@ async fn streets_command(command: Streets) -> CommandResult {
         streets::replace(&mut conn, &blocks).await?;
     }
     match streets::held(&mut conn).await? {
-        (0, _) => println!("no street list: transcripts get no street notes"),
+        (0, _) => println!("no street list: street names stay as heard"),
         (names, sides) => println!("{names} streets, {sides} sides of blocks"),
     }
     Ok(ExitCode::SUCCESS)

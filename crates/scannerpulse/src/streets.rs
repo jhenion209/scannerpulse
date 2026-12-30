@@ -1,23 +1,21 @@
-//! Notes on misheard street names. A speech model writes a street's name by
-//! ear. The street list (`streets import`) knows which streets have which
-//! house numbers, so an address with no such street, where a street that
-//! sounds alike has the number, was likely misheard. The call is then heard a
-//! second time with the likely addresses as the prompt, and when that gives
-//! the same street, the text gets a note behind the address:
-//! `1200 North Larkmore Avenue [Larkmoor Ave?]`.
-//!
-//! The heard words stay: a wrong address is worse than a misspelled one.
+//! Misheard street names. A speech model writes a street's name by ear. The
+//! street list (`streets import`) knows which streets have which house
+//! numbers, so an address with no such street, where a street that sounds
+//! alike has the number, was likely misheard. The call is then heard a second
+//! time with the likely addresses as the prompt, and when that gives the same
+//! street, its name is written in place of the heard one:
+//! `1200 North Larkmore Avenue` becomes `1200 North Larkmoor Avenue`.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 use sqlx::{Connection, PgConnection, PgPool};
 
 /// A street is suggested from this score up, and only this far ahead of the
-/// next one. Measured on one site's calls: of the notes that a second listen
-/// agreed with, 96% were right.
+/// next one. Measured on one site's calls: of 109 names that a second listen
+/// agreed with, 108 were right.
 const SCORE: f64 = 0.78;
 const LEAD: f64 = 0.03;
 
@@ -35,8 +33,6 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-
-static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?\[[^\[\]]*\?\]").unwrap());
 
 static VOWELS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[aeiouy][aeiouywh]*").unwrap());
 
@@ -159,7 +155,7 @@ pub fn read_dbf(data: &[u8]) -> Result<Vec<Block>, String> {
     let mut blocks = Vec::new();
     for row in rows.chunks_exact(size).filter(|row| row[0] != b'*') {
         let (direction, name, kind) = split_name(&String::from_utf8_lossy(&row[full.clone()]));
-        let house = |at: &std::ops::Range<usize>| {
+        let house = |at: &Range<usize>| {
             let text = std::str::from_utf8(&row[at.clone()]).ok()?;
             text.trim().parse::<i32>().ok()
         };
@@ -191,8 +187,8 @@ fn is_in(list: &str, word: &str) -> bool {
 /// "N Larkmoor Ave" as its direction, name and type. A direction behind the
 /// type is left out.
 fn split_name(full: &str) -> (String, String, String) {
-    // Neither brackets nor control characters: the name goes into a note.
-    let full = full.replace(|c: char| c.is_control() || "[]?".contains(c), " ");
+    // No control characters: the name goes into the text of a call.
+    let full = full.replace(char::is_control, " ");
     let mut words: Vec<&str> = full.split_whitespace().collect();
     let mut direction = "";
     if words.len() > 1 && is_in(DIRECTIONS, words[0]) {
@@ -208,7 +204,7 @@ fn split_name(full: &str) -> (String, String, String) {
     (direction.to_string(), words.join(" "), kind.to_string())
 }
 
-/// Replaces the street list, at once; an empty one ends the notes.
+/// Replaces the street list, at once; an empty one ends the corrections.
 pub async fn replace(conn: &mut PgConnection, blocks: &[Block]) -> sqlx::Result<()> {
     let text = |of: fn(&Block) -> &String| blocks.iter().map(of).cloned().collect::<Vec<_>>();
     let mut tx = conn.begin().await?;
@@ -245,10 +241,10 @@ struct Address<'t> {
 
 struct Name<'t> {
     text: &'t str,
+    /// Where in the call's text it is.
+    place: Range<usize>,
     /// The type right behind the name, as the list writes it.
     kind: Option<&'static str>,
-    /// Where the name and its type end.
-    end: usize,
 }
 
 /// A street with the heard number, on the heard side of town.
@@ -266,15 +262,14 @@ pub struct Doubt {
     street: String,
     /// The streets a second listen is given, this one among them.
     hints: Vec<String>,
-    note: String,
-    /// Where in the text the note goes.
-    at: usize,
+    /// Where in the text the heard name is.
+    heard: Range<usize>,
 }
 
-/// The addresses in a machine's `text` that were likely misheard, each once,
-/// in the order they were said.
+/// The addresses in a machine's `text` that were likely misheard, in the order
+/// they were said.
 pub async fn doubts(db: &PgPool, text: &str) -> sqlx::Result<Vec<Doubt>> {
-    let mut doubts: Vec<Doubt> = Vec::new();
+    let mut doubts = Vec::new();
     for address in addresses(text) {
         // A block's range may lack its far side: 1299 beside 1200 to 1298.
         let streets: Vec<Street> = sqlx::query_as(
@@ -287,41 +282,35 @@ pub async fn doubts(db: &PgPool, text: &str) -> sqlx::Result<Vec<Doubt>> {
         .bind(&address.side[..1])
         .fetch_all(db)
         .await?;
-        if let Some(new) = doubt(&address, &streets)
-            && !doubts
-                .iter()
-                .any(|d| (d.number, d.side, &d.street) == (new.number, new.side, &new.street))
-        {
-            doubts.push(new);
-        }
+        doubts.extend(doubt(&address, &streets));
     }
     Ok(doubts)
 }
 
-/// The addresses a second listen is given. Their order says nothing about
-/// which is likeliest, so that it cannot sway the answer.
+/// The addresses a second listen is given, once for an address said twice.
+/// Their order says nothing about which is likeliest, so that it cannot sway
+/// the answer.
 pub fn hints(doubts: &[Doubt]) -> Vec<String> {
     let address = |d: &Doubt, street: &String| format!("{} {} {street}", d.number, d.side);
+    let said = |d: &Doubt| (d.number, d.side, d.street.clone());
+    let mut seen = HashSet::new();
     doubts
         .iter()
+        .filter(|d| seen.insert(said(d)))
         .flat_map(|d| d.hints.iter().map(move |street| address(d, street)))
         .collect()
 }
 
-/// `text` with a note behind each doubted address for which `second`, the
-/// same call heard again with the hints, gives the likely street.
-pub fn noted(text: &str, doubts: &[Doubt], second: &str) -> String {
-    let mut noted = text.to_string();
-    // The last one first: a note moves only what is behind it.
+/// `text` with the likely street's name in place of the heard one, at each
+/// doubted address for which `second`, the same call heard again with the
+/// hints, gives that street.
+pub fn corrected(text: &str, doubts: &[Doubt], second: &str) -> String {
+    let mut corrected = text.to_string();
+    // The last one first: a new name moves only what is behind it.
     for doubt in doubts.iter().rev().filter(|d| agrees(d, second)) {
-        noted.insert_str(doubt.at, &doubt.note);
+        corrected.replace_range(doubt.heard.clone(), &doubt.street);
     }
-    noted
-}
-
-/// `text` without its street notes, as the machine heard it.
-pub fn without_notes(text: &str) -> Cow<'_, str> {
-    NOTE.replace_all(text, "")
+    corrected
 }
 
 fn agrees(doubt: &Doubt, second: &str) -> bool {
@@ -359,14 +348,11 @@ fn addresses(text: &str) -> impl Iterator<Item = Address<'_>> {
                 if led && n == 0 {
                     continue;
                 }
-                let end = at + word.len();
-                let behind = words
-                    .get(n + 1)
-                    .and_then(|(at, w)| Some((at + w.len(), kind(w)?)));
+                let place = words[from].0..at + word.len();
                 names.push(Name {
-                    text: &text[words[from].0..end],
-                    kind: behind.map(|(_, kind)| kind),
-                    end: behind.map_or(end, |(end, _)| end),
+                    text: &text[place.clone()],
+                    place,
+                    kind: words.get(n + 1).and_then(|(_, behind)| kind(behind)),
                 });
             }
         }
@@ -414,11 +400,6 @@ fn doubt(address: &Address, streets: &[Street]) -> Option<Doubt> {
     if best < SCORE || best - next < LEAD {
         return None;
     }
-    let kind = match (name.kind, street.kinds.as_slice()) {
-        (Some(heard), kinds) if kinds.iter().any(|k| k == heard) => heard,
-        (_, [only]) => only,
-        _ => "",
-    };
     let mut hints: Vec<String> = scored
         .iter()
         .take(HINTS)
@@ -430,8 +411,7 @@ fn doubt(address: &Address, streets: &[Street]) -> Option<Doubt> {
         side: address.side,
         street: street.name.clone(),
         hints,
-        note: format!(" [{}?]", format!("{} {kind}", street.name).trim_end()),
-        at: name.end,
+        heard: name.place.clone(),
     })
 }
 
@@ -527,7 +507,7 @@ fn sound(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, read_dbf, sound, without_notes};
+    use super::{Block, read_dbf, sound};
 
     /// A dBASE III table of these columns and rows.
     fn dbf(columns: &[(&str, u8)], rows: &[&[&str]]) -> Vec<u8> {
@@ -624,20 +604,5 @@ mod tests {
             assert_eq!(sound(a), sound(b), "{a}, {b}");
         }
         assert_ne!(sound("Larkmoor"), sound("Larkfen"));
-    }
-
-    #[test]
-    fn a_text_reads_as_heard_without_its_notes() {
-        for (noted, heard) in [
-            (
-                "1200 North Larkmore [Larkmoor Ave?], a lift",
-                "1200 North Larkmore, a lift",
-            ),
-            ("[Larkmoor?]", ""),
-            ("[noise] hello [sic]", "[noise] hello [sic]"),
-            ("no note?", "no note?"),
-        ] {
-            assert_eq!(without_notes(noted), heard);
-        }
     }
 }

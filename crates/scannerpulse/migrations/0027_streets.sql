@@ -1,5 +1,5 @@
 -- The street list that misheard street names are checked against: which house numbers a street has, one row
--- for each side of a block, from the files `streets import` read. Empty: transcripts get no street notes.
+-- for each side of a block, from the files `streets import` read. Empty: street names stay as heard.
 -- No index: about a thousand heard addresses a day each read the table once, in milliseconds.
 CREATE TABLE streets (
     name text NOT NULL,

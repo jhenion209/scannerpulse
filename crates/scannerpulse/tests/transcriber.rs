@@ -348,7 +348,7 @@ async fn the_text(pool: &PgPool) -> String {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_misheard_street_is_heard_again_and_noted(pool: PgPool) -> sqlx::Result<()> {
+async fn a_misheard_street_is_heard_again_and_corrected(pool: PgPool) -> sqlx::Result<()> {
     one_street(&pool).await;
     let asr = FakeAsr::start(vec![
         Answer::Text("Engine 3, 1200 North Larkmore Avenue, a lift assist."),
@@ -362,7 +362,7 @@ async fn a_misheard_street_is_heard_again_and_noted(pool: PgPool) -> sqlx::Resul
     );
     assert_eq!(
         the_text(&pool).await,
-        "Engine 3, 1200 North Larkmore Avenue [Larkmoor Ave?], a lift assist."
+        "Engine 3, 1200 North Larkmoor Avenue, a lift assist."
     );
     let requests = asr.requests();
     assert_eq!(requests.len(), 2);
