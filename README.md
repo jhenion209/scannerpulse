@@ -666,7 +666,10 @@ already set in the environment wins. So far:
   gives the same street, or a name that is said the same, the street's name is
   written in place of the heard one: `1200 North Larkmore Avenue` becomes
   `1200 North Larkmoor Avenue`.
-  Transcripts written before stay as they are.
+  Transcripts written before stay as they are. A talkgroup from outside the
+  list's counties should do without it (`talkgroup streets`, below): its
+  streets are not on the list, and one that sounds alike would replace a right
+  name.
 
   A server's own `model` is sent, and kept with its transcripts, in place of
   `transcription.model`. Only an Azure server's URL may have a query, and
@@ -686,7 +689,9 @@ already set in the environment wins. So far:
   ```
 
   Each talkgroup has its own switch, `talkgroups.transcribe` (off for a new
-  talkgroup): `UPDATE talkgroups SET transcribe = true WHERE ...`.
+  talkgroup): `UPDATE talkgroups SET transcribe = true WHERE ...`. Another,
+  `talkgroups.streets` (on for a new talkgroup), says whether its street names
+  are checked against the street list.
 - `transcribe --talkgroup SYSTEM/NUMBER --from DAY --to DAY [--yes]` queues the
   past calls of one talkgroup for transcription.
 - `streets` says how many streets the street list holds. `streets import
@@ -954,15 +959,19 @@ already set in the environment wins. So far:
   rescan, an outage or a backlog only ever adds delay. It is named too when
   its copies of another recorder's calls are named a second or more apart
   from them, which can keep one short call as two.
-- `talkgroups` lists the talkgroups and their transcription switches;
+- `talkgroups` lists the talkgroups and their transcription switches, and those
+  that do without the street list;
   `talkgroup transcribe SYSTEM/NUMBER on|off` sets one (new calls only:
-  `jobs queue --talkgroup` queues the past ones); `queue retry-failed` puts
+  `jobs queue --talkgroup` queues the past ones); `talkgroup streets
+  SYSTEM/NUMBER on|off` says whether the street names in its new transcripts
+  are checked against the street list; `queue retry-failed` puts
   every failed call back in the queue in one statement (a call of a
   talkgroup whose transcription is off stays failed); `asr sets` lists the
   evaluation sets.
   The admin page's `/api/admin/talkgroups`, `PUT
-  /api/admin/talkgroups/<id>/transcribe` (`on`), `POST
-  /api/admin/queue/retry`, `/api/admin/asr/sets` and
+  /api/admin/talkgroups/<id>/transcribe` and `.../streets` (`on`), the same for
+  several at once (`PUT /api/admin/talkgroups/transcribe` and `/streets`, `ids`
+  and `on`), `POST /api/admin/queue/retry`, `/api/admin/asr/sets` and
   `/api/admin/asr/report?set=NAME` do the same; the last two answer only
   while the improvement module is on.
 - `talkgroup rename SYSTEM/NUMBER NAME` (and `POST

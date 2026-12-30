@@ -39,6 +39,9 @@ pub struct Queued {
     pub attempts: i16,
     pub root: String,
     pub rel_path: String,
+    /// Its street names are checked against the street list: its talkgroup's
+    /// switch.
+    pub streets: bool,
 }
 
 impl Queued {
@@ -51,10 +54,12 @@ impl Queued {
 /// the calls in `skip`.
 pub async fn due(db: impl PgExecutor<'_>, limit: i64, skip: &[i64]) -> sqlx::Result<Vec<Queued>> {
     sqlx::query_as(
-        "SELECT q.call_id, q.started_at, q.attempts, l.root, c.rel_path \
+        "SELECT q.call_id, q.started_at, q.attempts, l.root, c.rel_path, \
+                coalesce(t.streets, true) AS streets \
          FROM transcription_queue q \
          JOIN calls c ON c.id = q.call_id AND c.started_at = q.started_at \
          JOIN locations l ON l.id = c.location_id \
+         LEFT JOIN talkgroups t ON t.id = c.talkgroup_id \
          WHERE q.state = 'queued' AND q.next_try_at <= now() AND q.call_id <> ALL($2) \
          ORDER BY q.started_at DESC, q.call_id DESC LIMIT $1",
     )

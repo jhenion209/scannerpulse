@@ -59,6 +59,33 @@ test('rows selected across searches are switched together', async ({ page }) => 
   for (const name of metro) await expect(switchOf(page, name)).not.toBeChecked();
 });
 
+test('the street list is turned off for the selected talkgroups and back on in a row, apart from transcription', async ({ page }) => {
+  await signIn(page, '#transcription');
+  const saved = (path: string) => page.waitForResponse((r) => r.url().endsWith(path) && r.request().method() === 'PUT');
+  const metro = [/^Street list for Metro Fire Dispatch/, /^Street list for Metro Police One/];
+  try {
+    for (const name of metro) await expect(switchOf(page, name)).toBeChecked();
+    await page.getByLabel('Find a talkgroup').fill('metro');
+    await page.getByRole('checkbox', { name: 'Select every talkgroup shown' }).check();
+    await page.getByLabel('Switch').selectOption('Street list');
+    await Promise.all([saved('/api/admin/talkgroups/streets'), page.getByRole('button', { name: 'Turn off selected' }).click()]);
+    await expect(page.getByText('The street list is off for 2 talkgroups.')).toBeVisible();
+    await page.reload();
+    for (const name of metro) await expect(switchOf(page, name)).not.toBeChecked();
+    await expect(switchOf(page, /^Street list for Valley Ambulance/)).toBeChecked();
+    await expect(page.getByText(/ transcribed$/)).toHaveText('0 of 3 transcribed');
+  } finally {
+    // The server is not reseeded between runs: the switches go back on, whatever failed above.
+    await page.reload();
+    for (const name of metro) {
+      const box = switchOf(page, name);
+      if (!(await box.isChecked())) await Promise.all([saved('/streets'), box.check()]);
+    }
+  }
+  await page.reload();
+  for (const name of metro) await expect(switchOf(page, name)).toBeChecked();
+});
+
 test('a shift-click selects or clears every row between it and the last box clicked', async ({ page }) => {
   await signIn(page, '#transcription');
   const pick = (name: RegExp) => page.getByRole('checkbox', { name });
@@ -194,11 +221,11 @@ test('a refused switch goes back to the saved state beside its reason, and the l
   await signIn(page, '#transcription');
   await page.route('**/api/admin/talkgroups/*/transcribe', (route) => route.fulfill(json({ error: 'The talkgroup is locked.' }, 409)));
   const fire = switchOf(page, /^Transcribe Metro Fire Dispatch/);
-  await expect(page.getByText(/ on$/)).toHaveText('0 of 3 on');
+  await expect(page.getByText(/ transcribed$/)).toHaveText('0 of 3 transcribed');
   await fire.check();
   await expect(page.getByRole('alert')).toHaveText(/^Not changed: .+/);
   await expect(fire).not.toBeChecked();
-  await expect(page.getByText(/ on$/)).toHaveText('0 of 3 on');
+  await expect(page.getByText(/ transcribed$/)).toHaveText('0 of 3 transcribed');
   await expect.poll(() => reads).toBe(2);
   await expect(page.getByRole('alert')).toHaveText(/^Not changed: .+/);
 });

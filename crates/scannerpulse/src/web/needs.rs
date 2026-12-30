@@ -43,6 +43,12 @@ const NEEDS: &[(&str, &str, Need)] = &[
         On(F::Transcribe),
     ),
     ("PUT", "/api/admin/talkgroups/transcribe", On(F::Transcribe)),
+    (
+        "PUT",
+        "/api/admin/talkgroups/{id}/streets",
+        On(F::Transcribe),
+    ),
+    ("PUT", "/api/admin/talkgroups/streets", On(F::Transcribe)),
     ("POST", "/api/admin/queue/retry", On(F::Queue)),
     ("POST", "/api/admin/recorders", On(F::Recorders)),
     (

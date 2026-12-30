@@ -233,7 +233,7 @@ test('a long talkgroup name does not widen the Transcription or Data forms at 36
   const name = 'Northern Valley Regional Emergency Medical Services Dispatch Channel Two';
   expect(name.length).toBeGreaterThanOrEqual(70);
   await page.route('**/api/admin/talkgroups', (route) =>
-    route.fulfill({ json: [{ id: 1, system: 'Metro', number: 101, name, transcribe: false, files_correct: true }] }));
+    route.fulfill({ json: [{ id: 1, system: 'Metro', number: 101, name, transcribe: false, streets: true, files_correct: true }] }));
   await page.setViewportSize({ width: 360, height: 800 });
   await signIn(page, '#transcription');
   for (const [area, heading, select] of [['transcription', 'Queue past calls', 'Talkgroup'], ['data', 'Merge', 'Talkgroup that goes']] as const) {

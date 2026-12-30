@@ -1,4 +1,4 @@
-//! The talkgroups: their transcription switches (the admin page's
+//! The talkgroups: their switches for transcription (the admin page's
 //! Transcription tab), their names and the talkgroups whose files still carry
 //! an old name (the Data tab), and the `talkgroup` commands.
 
@@ -12,6 +12,9 @@ pub struct Talkgroup {
     pub name: String,
     /// New calls of the talkgroup are transcribed.
     pub transcribe: bool,
+    /// The street names a machine hears in its calls are checked against the
+    /// street list.
+    pub streets: bool,
     /// Its archived files carry its name: false after a rename, until the
     /// correction job has run.
     pub files_correct: bool,
@@ -20,7 +23,7 @@ pub struct Talkgroup {
 /// Every talkgroup, by system and number.
 pub async fn list(db: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<Talkgroup>> {
     sqlx::query_as(
-        "SELECT t.id, s.name AS system, t.number, t.name, t.transcribe, t.files_correct \
+        "SELECT t.id, s.name AS system, t.number, t.name, t.transcribe, t.streets, t.files_correct \
          FROM talkgroups t JOIN systems s ON s.id = t.system_id \
          ORDER BY s.name, t.number",
     )
@@ -28,30 +31,73 @@ pub async fn list(db: impl sqlx::PgExecutor<'_>) -> sqlx::Result<Vec<Talkgroup>>
     .await
 }
 
-/// Turns a talkgroup's transcription on or off; false when there is no
-/// such talkgroup. Only new calls follow the switch: past calls are queued
-/// by a queue job.
-pub async fn set_transcribe(
+/// A talkgroup's switches; both are on or off for its calls transcribed from
+/// then on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Its new calls are transcribed. Past calls are queued by a queue job.
+    Transcribe,
+    /// Its street names are checked against the street list. Off for a
+    /// talkgroup from outside the list's counties: a street that sounds
+    /// alike would replace a right name.
+    Streets,
+}
+
+impl Switch {
+    /// The switch's column, and its field in the API.
+    pub fn field(self) -> &'static str {
+        match self {
+            Switch::Transcribe => "transcribe",
+            Switch::Streets => "streets",
+        }
+    }
+
+    /// What is on or off, in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Switch::Transcribe => "transcription",
+            Switch::Streets => "the street list",
+        }
+    }
+
+    /// Sets the switch of the talkgroups in `$1` to `$2`.
+    fn update(self) -> &'static str {
+        match self {
+            Switch::Transcribe => "UPDATE talkgroups SET transcribe = $2 WHERE id = ANY($1)",
+            Switch::Streets => "UPDATE talkgroups SET streets = $2 WHERE id = ANY($1)",
+        }
+    }
+}
+
+/// Turns a talkgroup's switch on or off; false when there is no such
+/// talkgroup.
+pub async fn set(
     db: impl sqlx::PgExecutor<'_>,
+    switch: Switch,
     id: i32,
     on: bool,
 ) -> sqlx::Result<bool> {
-    let done = sqlx::query("UPDATE talkgroups SET transcribe = $2 WHERE id = $1")
-        .bind(id)
+    let done = sqlx::query(switch.update())
+        .bind(&[id][..])
         .bind(on)
         .execute(db)
         .await?;
     Ok(done.rows_affected() == 1)
 }
 
-/// Turns the transcription of every talkgroup in `ids` on or off, all or
-/// none: false, and nothing changed, when one of them is not a talkgroup.
-pub async fn set_transcribe_many(pool: &sqlx::PgPool, ids: &[i32], on: bool) -> sqlx::Result<bool> {
+/// Turns the switch of every talkgroup in `ids` on or off, all or none:
+/// false, and nothing changed, when one of them is not a talkgroup.
+pub async fn set_many(
+    pool: &sqlx::PgPool,
+    switch: Switch,
+    ids: &[i32],
+    on: bool,
+) -> sqlx::Result<bool> {
     let mut ids = ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
     let mut tx = pool.begin().await?;
-    let done = sqlx::query("UPDATE talkgroups SET transcribe = $2 WHERE id = ANY($1)")
+    let done = sqlx::query(switch.update())
         .bind(&ids)
         .bind(on)
         .execute(&mut *tx)

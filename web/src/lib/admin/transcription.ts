@@ -10,6 +10,8 @@ export interface AdminTalkgroup {
   name: string;
   /** New calls of the talkgroup are transcribed. */
   transcribe: boolean;
+  /** Street names in its new transcripts are checked against the street list. */
+  streets: boolean;
   /** Its archived files carry its name (false after a rename, until corrected). */
   files_correct: boolean;
 }
@@ -23,8 +25,11 @@ export function matchTalkgroups(list: AdminTalkgroup[], text: string): AdminTalk
   );
 }
 
+/** A talkgroup's switches, as the API's paths name them. */
+export type TalkgroupSwitch = 'transcribe' | 'streets';
+
 /** A column of the talkgroup table that sorts. */
-export type TalkgroupColumn = 'system' | 'number' | 'name' | 'transcribe';
+export type TalkgroupColumn = 'system' | 'number' | 'name' | TalkgroupSwitch;
 
 /** The table's order: the column and its direction. */
 export interface TalkgroupSort {
@@ -43,7 +48,8 @@ export function sortTalkgroups(list: AdminTalkgroup[], sort: TalkgroupSort): Adm
       case 'system': return byText(a.system, b.system);
       case 'number': return a.number - b.number;
       case 'name': return byText(a.name, b.name);
-      case 'transcribe': return Number(b.transcribe) - Number(a.transcribe);
+      case 'transcribe':
+      case 'streets': return Number(b[sort.column]) - Number(a[sort.column]);
     }
   };
   return [...list].sort(

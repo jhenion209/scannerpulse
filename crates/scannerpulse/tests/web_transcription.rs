@@ -149,6 +149,61 @@ async fn an_admin_switches_several_talkgroups_at_once_all_or_none(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_admin_turns_the_street_list_off_and_on_for_talkgroups(pool: PgPool) {
+    let seven = common::talkgroup(&pool, "SYSA", 7).await;
+    let three = common::talkgroup(&pool, "SYSA", 3).await;
+    let app = app(&pool);
+    let (cookie, csrf) = signed(&pool, &app).await;
+    let change = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+    let switches = |pool: PgPool| async move {
+        let rows: Vec<(i64, bool, bool)> =
+            sqlx::query_as("SELECT number, streets, transcribe FROM talkgroups ORDER BY number")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        rows
+    };
+    // On for a new talkgroup, and apart from its transcription.
+    assert_eq!(
+        switches(pool.clone()).await,
+        [(3, true, false), (7, true, false)]
+    );
+
+    let uri = format!("/api/admin/talkgroups/{seven}/streets");
+    let off = send(&app, "PUT", &uri, &change, Some(json!({"on": false}))).await;
+    assert_eq!(off.status, 200);
+    assert_eq!(off.body, json!({"id": seven, "streets": false}));
+    assert_eq!(
+        switches(pool.clone()).await,
+        [(3, true, false), (7, false, false)]
+    );
+    let list = send(&app, "GET", "/api/admin/talkgroups", &change, None).await;
+    assert_eq!(
+        (&list.body[0]["streets"], &list.body[1]["streets"]),
+        (&json!(true), &json!(false))
+    );
+
+    let uri = "/api/admin/talkgroups/streets";
+    let body = json!({"ids": [seven, three], "on": false});
+    let both = send(&app, "PUT", uri, &change, Some(body)).await;
+    assert_eq!(both.status, 200);
+    assert_eq!(both.body["streets"], false);
+    assert_eq!(
+        switches(pool.clone()).await,
+        [(3, false, false), (7, false, false)]
+    );
+
+    // One id that is no talkgroup: nothing changes.
+    let body = json!({"ids": [seven, 999999], "on": true});
+    let unknown = send(&app, "PUT", uri, &change, Some(body)).await;
+    assert_eq!(unknown.status, 404);
+    assert_eq!(
+        switches(pool.clone()).await,
+        [(3, false, false), (7, false, false)]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_admin_puts_the_failed_calls_back_in_the_queue(pool: PgPool) {
     let talkgroup = common::talkgroup(&pool, "SYSA", 7).await;
     sqlx::query("UPDATE talkgroups SET transcribe = true")

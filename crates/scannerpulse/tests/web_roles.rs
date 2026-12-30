@@ -42,6 +42,18 @@ fn changes() -> Vec<(&'static str, &'static str, Option<Value>, Function)> {
             Some(json!({"ids": [1], "on": true})),
             F::Transcribe,
         ),
+        (
+            "PUT",
+            "/api/admin/talkgroups/1/streets",
+            Some(json!({"on": true})),
+            F::Transcribe,
+        ),
+        (
+            "PUT",
+            "/api/admin/talkgroups/streets",
+            Some(json!({"ids": [1], "on": true})),
+            F::Transcribe,
+        ),
         ("POST", "/api/admin/queue/retry", None, F::Queue),
         (
             "POST",

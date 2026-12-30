@@ -414,6 +414,29 @@ async fn a_second_listen_that_fails_or_disagrees_costs_the_call_nothing(
     Ok(())
 }
 
+/// Its addresses are not on the list, so a street that sounds alike would
+/// replace a right name.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_talkgroup_whose_street_list_is_off_keeps_its_street_names(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    one_street(&pool).await;
+    let heard = "1200 North Larkmore Avenue";
+    let asr = FakeAsr::start(vec![Answer::Text(heard)]);
+    let (_root, _fence, mut t, calls) = site(&pool, 1, &asr.url, 1).await;
+    sqlx::query("UPDATE talkgroups SET streets = false")
+        .execute(&pool)
+        .await?;
+    t.fill().await?;
+    assert_eq!(
+        one(&mut t).await,
+        Outcome::Written(calls[0].0, Written::Text)
+    );
+    assert_eq!(the_text(&pool).await, heard);
+    assert_eq!(asr.requests().len(), 1);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn without_a_street_list_a_call_is_heard_once(pool: PgPool) -> sqlx::Result<()> {
     let asr = FakeAsr::start(vec![Answer::Text("1200 North Larkmore Avenue")]);
