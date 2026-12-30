@@ -15,6 +15,8 @@ export interface Call {
   radio_alias: string | null;
   transcript: string | null;
   origin: string | null;
+  /** The machine was not sure of its text: it is likely wrong. */
+  unclear: boolean;
 }
 
 export interface CallPage {

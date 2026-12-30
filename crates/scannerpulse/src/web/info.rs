@@ -42,6 +42,8 @@ pub struct CallDetail {
     pub file: String,
     pub transcript: Option<String>,
     pub origin: Option<String>,
+    /// The machine was not sure of its text (see `transcripts::unclear`).
+    pub unclear: bool,
     /// A person has saved a text for this call.
     pub labeled: bool,
     /// The call is in an evaluation set: its edit box opens empty, so the
@@ -53,12 +55,13 @@ pub async fn call(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<CallDetail>, ApiError> {
-    let found: Option<CallDetail> = sqlx::query_as(
+    let found: Option<CallDetail> = sqlx::query_as(concat!(
         "SELECT c.id, c.started_at, c.duration_ms, c.talkgroup_id, t.number AS talkgroup, \
                 t.name AS talkgroup_name, s.name AS system, si.name AS site, c.radio_id, \
                 c.radio_alias, regexp_replace(c.rel_path, '^.*/', '') AS file, \
-                tr.text AS transcript, tr.origin, \
-                EXISTS (SELECT 1 FROM transcript_labels l \
+                tr.text AS transcript, tr.origin, ",
+        crate::transcripts::unclear!(),
+        ", EXISTS (SELECT 1 FROM transcript_labels l \
                         WHERE l.call_id = c.id AND l.started_at = c.started_at) AS labeled, \
                 EXISTS (SELECT 1 FROM eval_calls e \
                         WHERE e.call_id = c.id AND e.started_at = c.started_at) AS in_eval_set \
@@ -68,7 +71,7 @@ pub async fn call(
          LEFT JOIN sites si ON si.id = c.site_id \
          LEFT JOIN transcripts tr ON tr.call_id = c.id AND tr.started_at = c.started_at \
          WHERE c.id = $1",
-    )
+    ))
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;

@@ -5,6 +5,7 @@
   import { callTime, lengthPercent, seconds } from './format';
   import RowActions from './RowActions.svelte';
   import StarRating from './StarRating.svelte';
+  import UnclearTag from './UnclearTag.svelte';
   import { rowClickPlays } from './rowPlay';
   import { pageState } from './selection';
   import { siteZone } from './status.svelte';
@@ -115,6 +116,7 @@
           {:else if column.id === 'text'}
             <td class="c-text text"><div class="line">
               {#if call.transcript}
+                {#if call.unclear}<UnclearTag />{/if}
                 <span class="snippet" class:open>{call.transcript}</span>
                 {#if !showAll}
                   <button type="button" class="more" aria-expanded={open}

@@ -5,6 +5,16 @@ use chrono::{DateTime, Utc};
 use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 
+/// The SQL that says whether the transcript `tr` is likely wrong: a machine's
+/// text it was not sure of. On calls labeled by ear, most texts below -0.5
+/// had half their words wrong or more, and few above it did.
+macro_rules! unclear {
+    () => {
+        "COALESCE(tr.origin = 'machine' AND tr.confidence < -0.5, false) AS unclear"
+    };
+}
+pub(crate) use unclear;
+
 /// Saves `text` as a person's transcript of `call`, in one transaction:
 ///
 /// - a row in `transcript_labels` with the text, the machine's first output
@@ -78,7 +88,7 @@ pub async fn correct(
         "INSERT INTO transcripts (call_id, started_at, text, origin, model, updated_at) \
          VALUES ($1, $2, $3, 'human', NULL, now()) \
          ON CONFLICT (call_id, started_at) DO UPDATE \
-         SET text = EXCLUDED.text, origin = 'human', updated_at = now()",
+         SET text = EXCLUDED.text, origin = 'human', updated_at = now(), confidence = NULL",
     )
     .bind(call.0)
     .bind(call.1)

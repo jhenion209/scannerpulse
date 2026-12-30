@@ -50,7 +50,7 @@ describe('a CSV of the page', () => {
   const call = (more: Partial<Call>): Call => ({
     id: 7, started_at: '2031-07-01T17:00:02Z', duration_ms: 2450, talkgroup_id: 1, talkgroup: 101,
     talkgroup_name: 'Fire', system: 'SYSA', site: 'North', radio_id: 42, radio_alias: null,
-    transcript: 'Engine 7', origin: 'machine', ...more,
+    transcript: 'Engine 7', origin: 'machine', unclear: false, ...more,
   });
 
   it('has the columns on screen, the time split into date and time in the site\'s zone', () => {

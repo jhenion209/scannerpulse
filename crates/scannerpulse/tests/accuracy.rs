@@ -137,7 +137,9 @@ async fn a_server_that_refuses_every_call_stops_the_run(pool: PgPool) {
     )
     .await;
     assert!(tried.stopped.is_some());
-    assert_eq!(asr.requests().len(), STOP_AFTER_FAULTS);
+    assert_eq!(tried.skipped.len(), STOP_AFTER_FAULTS);
+    // Each refused call is asked once more, without the verbose format.
+    assert_eq!(asr.requests().len(), 2 * STOP_AFTER_FAULTS);
 }
 
 #[sqlx::test(migrations = "./migrations")]

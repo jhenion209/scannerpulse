@@ -71,6 +71,15 @@ test('a favorite asks for its talkgroups', async ({ page }) => {
   await expect(page).toHaveURL(/favorite=\d+/);
 });
 
+test('a text the machine was not sure of is marked Unclear, in the list and on a shared call', async ({ page }) => {
+  await page.goto('/');
+  const marked = rows(page).filter({ has: page.getByText('Unclear', { exact: true }) });
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toContainText('Engine 7 responding');
+  await page.goto(`/calls/${await marked.getAttribute('data-id')}`);
+  await expect(page.getByRole('region', { name: 'Shared call' }).getByText('Unclear', { exact: true })).toBeVisible();
+});
+
 test('text is shown as text, never as markup, and opens in full', async ({ page }) => {
   await page.goto('/');
   const row = page.locator('tr', { has: page.getByText('<b>not bold</b>') });

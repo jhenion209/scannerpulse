@@ -137,6 +137,7 @@ async fn the_machine_s_text_is_written_and_announced(pool: PgPool) -> sqlx::Resu
         &file(call),
         "  Engine 5 responding. ",
         "model-x",
+        None,
     )
     .await;
     assert_eq!(written.unwrap(), Written::Text);
@@ -169,7 +170,7 @@ async fn empty_text_is_no_speech(pool: PgPool) -> sqlx::Result<()> {
     let call = queued_call(&pool, "2031-01-15T18:00:00Z").await;
     let mut conn = pool.acquire().await?;
     assert_eq!(
-        queue::write(&mut conn, HOLDER, call, &file(call), "   ", "model-x")
+        queue::write(&mut conn, HOLDER, call, &file(call), "   ", "model-x", None)
             .await
             .unwrap(),
         Written::NoSpeech
@@ -204,6 +205,7 @@ async fn a_person_s_text_is_never_replaced(pool: PgPool) -> sqlx::Result<()> {
         &file(call),
         "Engine five on seen",
         "model-x",
+        None,
     )
     .await;
     assert_eq!(written.unwrap(), Written::KeptHuman);
@@ -228,7 +230,16 @@ async fn a_transcript_of_a_file_the_call_no_longer_has_is_not_written(
         .execute(&pool)
         .await?;
     let mut conn = pool.acquire().await?;
-    let written = queue::write(&mut conn, HOLDER, call, &file(call), "Engine 5", "model-x").await;
+    let written = queue::write(
+        &mut conn,
+        HOLDER,
+        call,
+        &file(call),
+        "Engine 5",
+        "model-x",
+        None,
+    )
+    .await;
     assert_eq!(written.unwrap(), Written::Moved);
     let (transcripts, queued, state): (i64, i64, String) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM transcripts), (SELECT count(*) FROM transcription_queue), \
@@ -249,7 +260,16 @@ async fn a_transcript_for_a_deleted_call_is_dropped_quietly(pool: PgPool) -> sql
         .execute(&pool)
         .await?;
     let mut conn = pool.acquire().await?;
-    let written = queue::write(&mut conn, HOLDER, call, &file(call), "Engine 5", "model-x").await;
+    let written = queue::write(
+        &mut conn,
+        HOLDER,
+        call,
+        &file(call),
+        "Engine 5",
+        "model-x",
+        None,
+    )
+    .await;
     assert_eq!(written.unwrap(), Written::CallGone);
     Ok(())
 }
@@ -259,7 +279,16 @@ async fn without_the_lease_nothing_is_written(pool: PgPool) -> sqlx::Result<()> 
     common::hold_lease(&pool, "host-b 200-1900000000").await;
     let call = queued_call(&pool, "2031-01-15T18:00:00Z").await;
     let mut conn = pool.acquire().await?;
-    let written = queue::write(&mut conn, HOLDER, call, &file(call), "Engine 5", "model-x").await;
+    let written = queue::write(
+        &mut conn,
+        HOLDER,
+        call,
+        &file(call),
+        "Engine 5",
+        "model-x",
+        None,
+    )
+    .await;
     assert!(matches!(written, Err(RecordError::LeaseLost)));
     let counted = queue::count_failure(&mut conn, HOLDER, &as_queued(call, 0), "400").await;
     assert!(matches!(counted, Err(RecordError::LeaseLost)));
@@ -485,7 +514,7 @@ async fn transcribing_again_keeps_the_text_it_replaces(pool: PgPool) -> sqlx::Re
     let mut conn = pool.acquire().await?;
     let mut write = async |text: &str, model: &str| {
         enqueue(&pool, call).await;
-        queue::write(&mut conn, HOLDER, call, &file(call), text, model)
+        queue::write(&mut conn, HOLDER, call, &file(call), text, model, None)
             .await
             .unwrap()
     };
@@ -583,6 +612,7 @@ async fn a_person_s_save_in_progress_is_waited_for_and_kept(pool: PgPool) -> sql
                 &file(call),
                 "machine text",
                 "model-x",
+                None,
             )
             .await
         })

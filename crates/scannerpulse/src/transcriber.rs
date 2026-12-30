@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use sqlx::postgres::PgPool;
 use tokio::task::JoinSet;
 
-use crate::asr::{Api, AsrError, Client, Request};
+use crate::asr::{Api, AsrError, Client, Heard, Request};
 use crate::filer::Fence;
 use crate::log;
 use crate::queue::{self, Queued, Written};
@@ -62,7 +62,7 @@ pub struct Done {
     queued: Queued,
     server: String,
     model: String,
-    result: Result<String, AsrError>,
+    result: Result<Heard, AsrError>,
 }
 
 pub struct Transcriber {
@@ -250,7 +250,7 @@ impl Transcriber {
                     Err(_) => Err(store::timed_out(self.db_limit)),
                 };
             }
-            Ok(text) => {
+            Ok(heard) => {
                 self.faults.remove(&call);
                 if self.servers.succeeded(&server) {
                     self.servers_changed = true;
@@ -265,8 +265,9 @@ impl Transcriber {
                     &holder,
                     (call, queued.started_at),
                     &queued.rel_path,
-                    &text,
+                    &heard.text,
                     &model,
+                    heard.confidence,
                 );
                 return match tokio::time::timeout(self.db_limit, write).await {
                     Ok(Ok(Written::CallGone)) => Ok(Outcome::Gone(call)),

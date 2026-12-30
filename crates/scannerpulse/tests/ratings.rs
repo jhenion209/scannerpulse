@@ -33,7 +33,7 @@ async fn transcribed(pool: &PgPool, name: &str, hour: u32, model: &str) -> (i64,
     common::hold_lease(pool, HOLDER).await;
     let call = call(pool, name, hour).await;
     let mut conn = pool.acquire().await.unwrap();
-    queue::write(&mut conn, HOLDER, call, name, "Engine five", model)
+    queue::write(&mut conn, HOLDER, call, name, "Engine five", model, None)
         .await
         .unwrap();
     call

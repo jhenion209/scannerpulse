@@ -4,7 +4,7 @@ import { FIRST_PAGE } from './paging';
 import { createList, goTo, show, view } from './calls.svelte';
 
 const call = (id: number) => ({ id, started_at: '2026-10-15T12:00:00Z', duration_ms: 1000, talkgroup_id: 1, talkgroup: 101,
-  talkgroup_name: 'Fire Dispatch', system: 'SYSA', site: null, radio_id: null, radio_alias: null, transcript: null, origin: null });
+  talkgroup_name: 'Fire Dispatch', system: 'SYSA', site: null, radio_id: null, radio_alias: null, transcript: null, origin: null, unclear: false });
 
 /** A server of 3 pages of 2 calls: page i's cursor is `c<i>`. */
 function serve() {
