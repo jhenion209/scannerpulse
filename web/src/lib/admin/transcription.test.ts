@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { matchTalkgroups, nextSort, previewText, queueBody, queueQuery, rangeIds, retriedText, selection, sortTalkgroups, type AdminTalkgroup } from './transcription';
 
 const tg = (id: number, number: number, name: string, system = 'Metro'): AdminTalkgroup => ({
-  id, system, number, name, transcribe: false, files_correct: true,
+  id, system, number, name, transcribe: false, streets: true, files_correct: true,
 });
 const list = [tg(1, 101, 'Fire Dispatch'), tg(2, 102, 'Police One'), tg(3, 201, 'Ambulance', 'Valley')];
 
@@ -33,6 +33,12 @@ describe('sorting the talkgroups', () => {
   it('puts the talkgroups that are on first, then by system and number', () => {
     expect(ids(sortTalkgroups(many, { column: 'transcribe', descending: false }))).toEqual([4, 3, 2, 1]);
     expect(ids(sortTalkgroups(many, { column: 'transcribe', descending: true }))).toEqual([2, 1, 4, 3]);
+  });
+
+  it('sorts by the street list apart from transcription', () => {
+    const without = many.map((t) => (t.id === 3 ? { ...t, streets: false } : t));
+    expect(ids(sortTalkgroups(without, { column: 'streets', descending: false }))).toEqual([2, 4, 1, 3]);
+    expect(ids(sortTalkgroups(without, { column: 'streets', descending: true }))).toEqual([3, 2, 4, 1]);
   });
 
   it('leaves the list it is given as it was', () => {

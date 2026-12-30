@@ -361,7 +361,9 @@ async fn request(
                 timeout: settings.request_timeout,
             };
             let mut result = client.transcribe(&request, &name, audio.clone()).await;
-            if let Ok(heard) = &mut result {
+            if queued.streets
+                && let Ok(heard) = &mut result
+            {
                 match store::limited(db_limit, streets::doubts(&pool, &heard.text)).await {
                     Ok(doubts) if doubts.is_empty() => {}
                     Ok(doubts) => {

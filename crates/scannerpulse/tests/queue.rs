@@ -90,6 +90,7 @@ fn as_queued(call: (i64, DateTime<Utc>), attempts: i16) -> Queued {
         attempts,
         root: "/arch".to_string(),
         rel_path: "x.mp3".to_string(),
+        streets: true,
     }
 }
 

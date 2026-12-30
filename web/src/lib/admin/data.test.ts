@@ -3,7 +3,7 @@ import { correctText, mergeText, purgeText, takenBy, type Named } from './data';
 import type { AdminTalkgroup } from './transcription';
 
 const tg = (id: number, system: string, number: number, name: string): AdminTalkgroup => ({
-  id, system, number, name, transcribe: false, files_correct: true,
+  id, system, number, name, transcribe: false, streets: true, files_correct: true,
 });
 
 describe('takenBy', () => {

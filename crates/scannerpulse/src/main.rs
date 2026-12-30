@@ -75,6 +75,7 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse storage consolidate NAME [--confirm move]
        scannerpulse talkgroups
        scannerpulse talkgroup transcribe SYSTEM/NUMBER on|off
+       scannerpulse talkgroup streets SYSTEM/NUMBER on|off
        scannerpulse talkgroup rename SYSTEM/NUMBER NAME
        scannerpulse talkgroups uncorrected
        scannerpulse talkgroups identify [--confirm identify]
@@ -184,10 +185,13 @@ staging     system names that no system has, whose files wait in the
             one to an existing system for good (its files are filed under it
             and wait for `talkgroup correct`); or discard one (its staged
             files are deleted once its name is typed, or given by --confirm)
-talkgroups  list the talkgroups and their transcription switches;
+talkgroups  list the talkgroups and their transcription switches, and those
+            that do without the street list;
             uncorrected: those whose files still carry an old name
 talkgroup   turn a talkgroup's transcription on or off (its new calls only;
-            `jobs queue --talkgroup` queues its past calls); rename a
+            `jobs queue --talkgroup` queues its past calls), or the checking
+            of its street names against the street list (off for a talkgroup
+            from outside the list's counties); rename a
             talkgroup (its files keep the old name until they are corrected;
             a recorder's other name for it is a proposal: see `names`);
             correct a talkgroup's files (folder, file name and title) after a
@@ -399,6 +403,7 @@ enum Command {
     },
     Talkgroups,
     TalkgroupSwitch {
+        switch: talkgroups::Switch,
         talkgroup: String,
         on: bool,
     },
@@ -1130,13 +1135,19 @@ fn parse(args: &[&str]) -> Option<Command> {
             talkgroup: talkgroup.to_string(),
             name: name.to_string(),
         }),
-        ["talkgroup", "transcribe", talkgroup, switch] => match *switch {
-            "on" | "off" => Some(Command::TalkgroupSwitch {
-                talkgroup: talkgroup.to_string(),
-                on: *switch == "on",
-            }),
-            _ => None,
-        },
+        [
+            "talkgroup",
+            switch @ ("transcribe" | "streets"),
+            talkgroup,
+            on @ ("on" | "off"),
+        ] => Some(Command::TalkgroupSwitch {
+            switch: match *switch {
+                "streets" => talkgroups::Switch::Streets,
+                _ => talkgroups::Switch::Transcribe,
+            },
+            talkgroup: talkgroup.to_string(),
+            on: *on == "on",
+        }),
         ["queue", "retry-failed"] => Some(Command::RetryFailed),
         ["status"] => Some(Command::Status),
         ["audit", rest @ ..] => {
@@ -2487,23 +2498,29 @@ async fn transcription_command(command: Command) -> CommandResult {
         Command::Talkgroups => {
             for t in talkgroups::list(&mut conn).await? {
                 println!(
-                    "{}/{}\t{}\t{}",
+                    "{}/{}\t{}\t{}{}",
                     t.system,
                     t.number,
                     if t.transcribe { "on" } else { "off" },
-                    t.name
+                    t.name,
+                    if t.streets { "" } else { "\tstreet list off" }
                 );
             }
         }
-        Command::TalkgroupSwitch { talkgroup, on } => {
+        Command::TalkgroupSwitch {
+            switch,
+            talkgroup,
+            on,
+        } => {
             let (system, number) =
                 talkgroup_name(&talkgroup).ok_or("write the talkgroup as SYSTEM/NUMBER")?;
             let id = talkgroups::find(&mut conn, system, number)
                 .await?
                 .ok_or_else(|| format!("there is no talkgroup {talkgroup}"))?;
-            talkgroups::set_transcribe(&mut conn, id, on).await?;
+            talkgroups::set(&mut conn, switch, id, on).await?;
             println!(
-                "transcription is {} for {talkgroup}'s new calls",
+                "{} is {} for {talkgroup}'s new calls",
+                switch.words(),
                 if on { "on" } else { "off" }
             );
         }
@@ -3711,6 +3728,7 @@ mod tests {
         talkgroup_list,
     };
     use scannerpulse::roles::Role;
+    use scannerpulse::talkgroups;
     use std::path::PathBuf;
     use std::process::ExitCode;
     use std::sync::atomic::Ordering;
@@ -4753,11 +4771,21 @@ mod tests {
         assert_eq!(
             parse(&["talkgroup", "transcribe", "SYSA/7", "on"]),
             Some(Command::TalkgroupSwitch {
+                switch: talkgroups::Switch::Transcribe,
                 talkgroup: "SYSA/7".into(),
                 on: true
             })
         );
+        assert_eq!(
+            parse(&["talkgroup", "streets", "SYSA/7", "off"]),
+            Some(Command::TalkgroupSwitch {
+                switch: talkgroups::Switch::Streets,
+                talkgroup: "SYSA/7".into(),
+                on: false
+            })
+        );
         assert_eq!(parse(&["talkgroup", "transcribe", "SYSA/7", "yes"]), None);
+        assert_eq!(parse(&["talkgroup", "streets", "SYSA/7"]), None);
         assert_eq!(
             parse(&["queue", "retry-failed"]),
             Some(Command::RetryFailed)

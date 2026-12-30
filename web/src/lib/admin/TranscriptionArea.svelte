@@ -7,7 +7,7 @@
   import { admin, can, why } from './session.svelte';
   import {
     matchTalkgroups, nextSort, previewText, queueBody, queueQuery, rangeIds, retriedText, selection, sortTalkgroups,
-    type AdminTalkgroup, type QueueFields, type TalkgroupColumn, type TalkgroupSort,
+    type AdminTalkgroup, type QueueFields, type TalkgroupColumn, type TalkgroupSort, type TalkgroupSwitch,
   } from './transcription';
 
   let talkgroups = $state<AdminTalkgroup[] | null>(null);
@@ -21,14 +21,19 @@
     const list = talkgroups, text = search, order = sort;
     return list ? untrack(() => sortTalkgroups(matchTalkgroups(list, text), order)) : [];
   });
+  /** The switches: the column's header, the name of a row's box before the talkgroup's, and what was switched, in words. */
+  const switches: { key: TalkgroupSwitch; label: string; box: string; words: string }[] = [
+    { key: 'transcribe', label: 'Transcribe', box: 'Transcribe', words: 'Transcription' },
+    { key: 'streets', label: 'Street list', box: 'Street list for', words: 'The street list' },
+  ];
   const columns: { key: TalkgroupColumn; label: string; num?: boolean }[] = [
     { key: 'system', label: 'System' }, { key: 'number', label: 'Number', num: true },
-    { key: 'name', label: 'Name' }, { key: 'transcribe', label: 'Transcribe' },
+    { key: 'name', label: 'Name' }, ...switches,
   ];
   const ariaSort = (key: TalkgroupColumn) => (sort.column !== key ? 'none' : sort.descending ? 'descending' : 'ascending');
   const on = $derived(talkgroups ? talkgroups.filter((t) => t.transcribe).length : 0);
-  /** A refusal beside the switch that asked for it. */
-  let refusals = $state<Record<number, string>>({});
+  /** A refusal beside the switch that asked for it, by the switch and the talkgroup's id. */
+  let refusals = $state<Record<string, string>>({});
 
   /** Another admin may have changed the talkgroups since they were read: after a refusal or a start they are read again. */
   async function read() {
@@ -41,16 +46,16 @@
   }
   onMount(read);
 
-  async function setSwitch(talkgroup: AdminTalkgroup, box: HTMLInputElement) {
+  async function setSwitch(talkgroup: AdminTalkgroup, key: TalkgroupSwitch, box: HTMLInputElement) {
     const value = box.checked;
-    delete refusals[talkgroup.id];
+    delete refusals[`${key} ${talkgroup.id}`];
     try {
-      await admin('PUT', `/api/admin/talkgroups/${talkgroup.id}/transcribe`, { on: value });
-      talkgroup.transcribe = value;
+      await admin('PUT', `/api/admin/talkgroups/${talkgroup.id}/${key}`, { on: value });
+      talkgroup[key] = value;
     } catch (error) {
-      refusals[talkgroup.id] = why(error);
+      refusals[`${key} ${talkgroup.id}`] = why(error);
       // `checked` is one-way: nothing writes the saved state back to a box the person toggled.
-      box.checked = talkgroup.transcribe;
+      box.checked = talkgroup[key];
       await read();
     }
   }
@@ -60,6 +65,8 @@
   const shownSelected = $derived(selection(shown, selected));
   let batching = $state(false);
   let batchRefusal = $state<string | null>(null);
+  /** The switch the buttons turn. */
+  let turned = $state<TalkgroupSwitch>('transcribe');
 
   /** The row last picked by hand: a shift-click picks every shown row from it to the one clicked. */
   let anchor: number | null = null;
@@ -80,14 +87,14 @@
 
   async function setSelected(on: boolean) {
     if (batching || selected.size === 0) return;
-    const ids = [...selected];
+    const ids = [...selected], key = turned;
     batchRefusal = null;
     batching = true;
     try {
-      await admin('PUT', '/api/admin/talkgroups/transcribe', { ids, on });
+      await admin('PUT', `/api/admin/talkgroups/${key}`, { ids, on });
       const chosen = new Set(ids);
-      for (const t of talkgroups ?? []) if (chosen.has(t.id)) t.transcribe = on;
-      tell(`Transcription is ${on ? 'on' : 'off'} for ${counted(ids.length, 'talkgroup')}.`);
+      for (const t of talkgroups ?? []) if (chosen.has(t.id)) t[key] = on;
+      tell(`${switches.find((s) => s.key === key)?.words} is ${on ? 'on' : 'off'} for ${counted(ids.length, 'talkgroup')}.`);
       selected.clear();
     } catch (error) {
       batchRefusal = why(error);
@@ -170,6 +177,10 @@
     New calls of a talkgroup are transcribed while its switch is on. Past calls are queued by a job, counted
     first. Transcription itself runs only while the setting <code>transcription.enabled</code> is true.
   </p>
+  <p>
+    With a street list loaded, misheard street names in new transcripts are written as the list has them. Turn that
+    off for a talkgroup from outside the list's counties: a street that sounds alike would replace a right name.
+  </p>
   {#if problem}<p class="problem" role="alert">The talkgroups could not be read: {problem}</p>{/if}
 
   <h2>Talkgroups</h2>
@@ -179,20 +190,23 @@
     <div class="row">
       <label for="tg-search">Find a talkgroup</label>
       <input id="tg-search" type="search" bind:value={search} />
-      <span>{on.toLocaleString('en-US')} of {talkgroups.length.toLocaleString('en-US')} on</span>
+      <span>{on.toLocaleString('en-US')} of {talkgroups.length.toLocaleString('en-US')} transcribed</span>
     </div>
     {#if can('transcribe')}
       <div class="row batch" role="group" aria-label="Selected talkgroups">
         <span role="status">{counted(selected.size, 'talkgroup')} selected</span>
+        <label>Switch <select bind:value={turned}>
+          {#each switches as { key, label } (key)}<option value={key}>{label}</option>{/each}
+        </select></label>
         <button type="button" class="primary" disabled={batching || selected.size === 0} onclick={() => setSelected(true)}>Turn on selected</button>
         <button type="button" disabled={batching || selected.size === 0} onclick={() => setSelected(false)}>Turn off selected</button>
         <button type="button" disabled={batching || selected.size === 0} onclick={() => selected.clear()}>Clear selection</button>
       </div>
-      <p class="hint">Search, select the rows (Shift-click selects every row between two boxes; the box in the header selects every row shown), search again to add more, then turn them all on or off.</p>
+      <p class="hint">Search, select the rows (Shift-click selects every row between two boxes; the box in the header selects every row shown), search again to add more, then pick the switch and turn it on or off for all of them.</p>
       {#if batchRefusal}<p class="problem" role="alert">Nothing changed: {batchRefusal}</p>{/if}
     {/if}
     <table>
-      <caption class="visually-hidden">Each talkgroup's transcription switch</caption>
+      <caption class="visually-hidden">Each talkgroup's transcription switches</caption>
       <thead><tr>
         {#if can('transcribe')}
           <th scope="col">
@@ -220,11 +234,14 @@
             <td>{talkgroup.system}</td>
             <td class="num">{talkgroup.number}</td>
             <td class="long">{talkgroup.name}</td>
-            <td>
-              <input type="checkbox" aria-label={`Transcribe ${talkgroup.name} (${talkgroup.system} ${talkgroup.number})`}
-                checked={talkgroup.transcribe} disabled={!can('transcribe')} onchange={(event) => setSwitch(talkgroup, event.currentTarget)} />
-              {#if refusals[talkgroup.id]}<p class="problem" role="alert">Not changed: {refusals[talkgroup.id]}</p>{/if}
-            </td>
+            {#each switches as { key, box } (key)}
+              {@const refusal = refusals[`${key} ${talkgroup.id}`]}
+              <td>
+                <input type="checkbox" aria-label={`${box} ${talkgroup.name} (${talkgroup.system} ${talkgroup.number})`}
+                  checked={talkgroup[key]} disabled={!can('transcribe')} onchange={(event) => setSwitch(talkgroup, key, event.currentTarget)} />
+                {#if refusal}<p class="problem" role="alert">Not changed: {refusal}</p>{/if}
+              </td>
+            {/each}
           </tr>
         {/each}
       </tbody>
@@ -277,4 +294,7 @@
   /* Stays in view while the long table scrolls under it. */
   .batch { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-block: 0.4rem; flex-wrap: wrap; }
   tr.picked { background: var(--surface); }
+  /* The switches are the last two columns: boxes under long headings. Set upright on a phone, the headings leave
+     the names room for whole words, and the table fits in a wide font too. */
+  @media (max-width: 480px) { th:nth-last-child(-n + 2) .sort { writing-mode: vertical-rl; } }
 </style>

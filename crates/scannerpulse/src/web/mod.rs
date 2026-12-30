@@ -334,6 +334,14 @@ pub fn router(state: AppState) -> Router {
             "/api/admin/talkgroups/{id}/transcribe",
             axum::routing::put(transcription::transcribe),
         )
+        .route(
+            "/api/admin/talkgroups/streets",
+            axum::routing::put(transcription::streets_many),
+        )
+        .route(
+            "/api/admin/talkgroups/{id}/streets",
+            axum::routing::put(transcription::streets),
+        )
         .route("/api/admin/queue/retry", post(transcription::retry_failed))
         .route(
             "/api/admin/recorders",

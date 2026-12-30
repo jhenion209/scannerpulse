@@ -1,4 +1,4 @@
-//! The admin page's Transcription tab: each talkgroup's switch, the failed
+//! The admin page's Transcription tab: each talkgroup's switches, the failed
 //! calls, and the improvement module's sets and report. The backlog and a
 //! talkgroup's past calls are queue jobs (`/api/admin/jobs/queue`), and a
 //! candidate's run is a job too (`/api/admin/jobs/asr-run`).
@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 
 use super::auth::Admin;
 use super::{ApiError, AppState};
+use crate::talkgroups;
 
 pub async fn talkgroups(_: Admin, State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(json!(crate::talkgroups::list(&state.pool).await?)))
+    Ok(Json(json!(talkgroups::list(&state.pool).await?)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -20,26 +21,49 @@ pub struct Switch {
     pub on: bool,
 }
 
-/// `PUT /api/admin/talkgroups/<id>/transcribe`: the talkgroup's switch.
+/// `PUT /api/admin/talkgroups/<id>/transcribe`: whether the talkgroup's new
+/// calls are transcribed.
 pub async fn transcribe(
     admin: Admin,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     Json(body): Json<Switch>,
 ) -> Result<Json<Value>, ApiError> {
-    if !crate::talkgroups::set_transcribe(&state.pool, id, body.on).await? {
+    turn(admin, state, talkgroups::Switch::Transcribe, id, body.on).await
+}
+
+/// `PUT /api/admin/talkgroups/<id>/streets`: whether its street names are
+/// checked against the street list.
+pub async fn streets(
+    admin: Admin,
+    State(state): State<AppState>,
+    Path(id): Path<i32>,
+    Json(body): Json<Switch>,
+) -> Result<Json<Value>, ApiError> {
+    turn(admin, state, talkgroups::Switch::Streets, id, body.on).await
+}
+
+async fn turn(
+    admin: Admin,
+    state: AppState,
+    switch: talkgroups::Switch,
+    id: i32,
+    on: bool,
+) -> Result<Json<Value>, ApiError> {
+    if !talkgroups::set(&state.pool, switch, id, on).await? {
         return Err(ApiError::Missing(format!("there is no talkgroup {id}")));
     }
     admin
         .record(
             &state,
             format!(
-                "turned transcription {} for talkgroup {id}",
-                if body.on { "on" } else { "off" }
+                "turned {} {} for talkgroup {id}",
+                switch.words(),
+                if on { "on" } else { "off" }
             ),
         )
         .await;
-    Ok(Json(json!({"id": id, "transcribe": body.on})))
+    Ok(Json(json!({"id": id, switch.field(): on})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +82,24 @@ pub async fn transcribe_many(
     State(state): State<AppState>,
     Json(body): Json<Switches>,
 ) -> Result<Json<Value>, ApiError> {
+    turn_many(admin, state, talkgroups::Switch::Transcribe, body).await
+}
+
+/// `PUT /api/admin/talkgroups/streets`: the same for the street list.
+pub async fn streets_many(
+    admin: Admin,
+    State(state): State<AppState>,
+    Json(body): Json<Switches>,
+) -> Result<Json<Value>, ApiError> {
+    turn_many(admin, state, talkgroups::Switch::Streets, body).await
+}
+
+async fn turn_many(
+    admin: Admin,
+    state: AppState,
+    switch: talkgroups::Switch,
+    body: Switches,
+) -> Result<Json<Value>, ApiError> {
     if body.ids.is_empty() {
         return Err(ApiError::BadRequest("name at least one talkgroup".into()));
     }
@@ -66,7 +108,7 @@ pub async fn transcribe_many(
             "name at most {MOST_SWITCHES} talkgroups"
         )));
     }
-    if !crate::talkgroups::set_transcribe_many(&state.pool, &body.ids, body.on).await? {
+    if !talkgroups::set_many(&state.pool, switch, &body.ids, body.on).await? {
         return Err(ApiError::Missing(
             "one of the talkgroups no longer exists; nothing was changed".into(),
         ));
@@ -78,7 +120,8 @@ pub async fn transcribe_many(
         .record(
             &state,
             format!(
-                "turned transcription {} for {} talkgroups: {}",
+                "turned {} {} for {} talkgroups: {}",
+                switch.words(),
                 if body.on { "on" } else { "off" },
                 ids.len(),
                 ids.iter()
@@ -88,7 +131,7 @@ pub async fn transcribe_many(
             ),
         )
         .await;
-    Ok(Json(json!({"ids": ids, "transcribe": body.on})))
+    Ok(Json(json!({"ids": ids, switch.field(): body.on})))
 }
 
 /// `POST /api/admin/queue/retry`: every failed call is tried again.
