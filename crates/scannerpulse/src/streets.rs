@@ -3,8 +3,9 @@
 //! numbers, so an address with no such street, where a street that sounds
 //! alike has the number, was likely misheard. The call is then heard a second
 //! time with the likely addresses as the prompt, and when that gives the same
-//! street, its name is written in place of the heard one:
-//! `1200 North Larkmore Avenue` becomes `1200 North Larkmoor Avenue`.
+//! street, or a name that is said the same, the street's name is written in
+//! place of the heard one: `1200 North Larkmore Avenue` becomes
+//! `1200 North Larkmoor Avenue`.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -21,6 +22,11 @@ const LEAD: f64 = 0.03;
 
 /// What a street gains when its type was heard too.
 const KIND_HEARD: f64 = 0.05;
+
+/// Two names with one sound key are said the same when they also share this
+/// much of their letters. The key alone is too rough: it has one key for
+/// "Baylen" and "Beelin".
+const SAID_THE_SAME: f64 = 0.65;
 
 /// The streets a second listen is given for one address.
 const HINTS: usize = 3;
@@ -302,8 +308,8 @@ pub fn hints(doubts: &[Doubt]) -> Vec<String> {
 }
 
 /// `text` with the likely street's name in place of the heard one, at each
-/// doubted address for which `second`, the same call heard again with the
-/// hints, gives that street.
+/// doubted address on which `second`, the same call heard again with the
+/// hints, agrees.
 pub fn corrected(text: &str, doubts: &[Doubt], second: &str) -> String {
     let mut corrected = text.to_string();
     // The last one first: a new name moves only what is behind it.
@@ -313,14 +319,22 @@ pub fn corrected(text: &str, doubts: &[Doubt], second: &str) -> String {
     corrected
 }
 
+/// Whether `second` gives the likely street at the doubted address, or none of
+/// the hints but a name that is said the same: a model that writes "Larkmore"
+/// again has heard nothing that speaks against Larkmoor.
 fn agrees(doubt: &Doubt, second: &str) -> bool {
-    addresses(second)
-        .find(|a| (a.number, a.side) == (doubt.number, doubt.side))
-        .and_then(|a| {
-            let hint = |name: &Name| doubt.hints.iter().find(|h| plain(h) == plain(name.text));
-            a.names.iter().rev().find_map(hint)
-        })
-        .is_some_and(|street| *street == doubt.street)
+    let doubted = |a: &Address| (a.number, a.side) == (doubt.number, doubt.side);
+    let Some(address) = addresses(second).find(doubted) else {
+        return false;
+    };
+    let hint = |name: &Name| doubt.hints.iter().find(|h| plain(h) == plain(name.text));
+    match address.names.iter().rev().find_map(hint) {
+        Some(street) => *street == doubt.street,
+        None => address.names.iter().any(|name| {
+            sound(name.text) == sound(&doubt.street)
+                && alike(&plain(name.text), &plain(&doubt.street), &[]) >= SAID_THE_SAME
+        }),
+    }
 }
 
 fn addresses(text: &str) -> impl Iterator<Item = Address<'_>> {

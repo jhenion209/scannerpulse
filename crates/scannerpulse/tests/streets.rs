@@ -24,6 +24,7 @@ async fn town(pool: &PgPool) {
         block("", "Copperfen", "Rd", 10000, 10098),
         block("S", "Saint Fennimore", "St", 1200, 1298),
         block("S", "Mt Ellersly", "Ct", 1200, 1298),
+        block("E", "Beelin", "St", 1200, 1298),
     ];
     let mut conn = pool.acquire().await.unwrap();
     streets::replace(&mut conn, &blocks).await.unwrap();
@@ -41,7 +42,7 @@ async fn a_new_list_replaces_the_old_one_and_an_empty_one_ends_the_corrections(
 ) -> sqlx::Result<()> {
     assert_eq!(streets::held(&pool).await?, (0, 0));
     town(&pool).await;
-    assert_eq!(streets::held(&pool).await?, (8, 9));
+    assert_eq!(streets::held(&pool).await?, (9, 10));
     let mut conn = pool.acquire().await?;
     streets::replace(&mut conn, &[block("N", "Wexcombe", "St", 1, 99)]).await?;
     assert_eq!(streets::held(&pool).await?, (1, 1));
@@ -94,6 +95,18 @@ async fn a_misheard_street_is_written_as_the_list_has_it(pool: PgPool) {
             "1200 South Quillfeather",
             "Café — 1200 South Quillfeather, 1200 South Quillfeather",
         ),
+        // Said the same, spelled another way: hearing the wrong spelling again,
+        // or a third one, says nothing against the street.
+        (
+            "1200 North Larkmore Avenue",
+            "1200 North Larkmore Avenue",
+            "1200 North Larkmoor Avenue",
+        ),
+        (
+            "1200 South Quill Fether Lane",
+            "1200 South, Quilfeather Lane",
+            "1200 South Quillfeather Lane",
+        ),
         // The second listen gives one of the two.
         (
             "1200 North Larkmore, then 1200 South Quill Feder Lane",
@@ -139,7 +152,7 @@ async fn a_second_listen_that_gives_another_address_leaves_the_text_as_heard(poo
     let text = "1200 North Larkmore Avenue";
     for second in [
         "",
-        "1200 North Larkmore Avenue",
+        "1200 North Larkmere Avenue",
         "1200 North Birchwynn Street",
         "1220 North Larkmoor Avenue",
         "1200 South Larkmoor Avenue",
@@ -147,6 +160,19 @@ async fn a_second_listen_that_gives_another_address_leaves_the_text_as_heard(poo
     ] {
         assert_eq!(corrected(&pool, text, second).await, text, "{second}");
     }
+}
+
+/// The sound key is rough: it has one key for these two, which no one would
+/// say alike. Only the second listen's own spelling tells them apart.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_that_is_spelled_too_differently_must_be_heard_as_the_list_has_it(pool: PgPool) {
+    town(&pool).await;
+    let text = "1200 East Baylen Street";
+    assert_eq!(corrected(&pool, text, text).await, text);
+    assert_eq!(
+        corrected(&pool, text, "1200 East Beelin Street").await,
+        "1200 East Beelin Street"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
