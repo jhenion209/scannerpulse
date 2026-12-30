@@ -10,6 +10,7 @@ use common::{Answer, FakeAsr, HeldFence};
 use scannerpulse::asr::{Client, Keys};
 use scannerpulse::queue::Written;
 use scannerpulse::settings::{Server, Transcription};
+use scannerpulse::streets::{self, Block};
 use scannerpulse::transcriber::{Outcome, Transcriber};
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -323,5 +324,102 @@ async fn an_azure_server_gets_its_key_and_its_own_model_and_that_model_is_kept(
         .fetch_one(&pool)
         .await?;
     assert_eq!(model, "whisper-deployment");
+    Ok(())
+}
+
+/// A list of one street: 1200 to 1298 North Larkmoor Avenue.
+async fn one_street(pool: &PgPool) {
+    let block = Block {
+        name: "Larkmoor".to_string(),
+        direction: "N".to_string(),
+        kind: "Ave".to_string(),
+        low: 1200,
+        high: 1298,
+    };
+    let mut conn = pool.acquire().await.unwrap();
+    streets::replace(&mut conn, &[block]).await.unwrap();
+}
+
+async fn the_text(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT text FROM transcripts")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_misheard_street_is_heard_again_and_corrected(pool: PgPool) -> sqlx::Result<()> {
+    one_street(&pool).await;
+    let asr = FakeAsr::start(vec![
+        Answer::Text("Engine 3, 1200 North Larkmore Avenue, a lift assist."),
+        Answer::Text("1200 North Larkmoor Avenue."),
+    ]);
+    let (_root, _fence, mut t, calls) = site(&pool, 1, &asr.url, 1).await;
+    t.fill().await?;
+    assert_eq!(
+        one(&mut t).await,
+        Outcome::Written(calls[0].0, Written::Text)
+    );
+    assert_eq!(
+        the_text(&pool).await,
+        "Engine 3, 1200 North Larkmoor Avenue, a lift assist."
+    );
+    let requests = asr.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].contains("Larkmoor"));
+    assert!(requests[1].contains("\r\n\r\n1200 North Larkmoor.\r\n"));
+    assert!(requests[1].contains("audio of call 0"));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_second_listen_that_fails_or_disagrees_costs_the_call_nothing(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    one_street(&pool).await;
+    let heard = "1200 North Larkmore Avenue";
+    let (_root, _fence, mut t, calls) = site(&pool, 1, "http://192.0.2.1/", 1).await;
+    for second in [
+        Answer::Text("1200 North Larkmore Avenue"),
+        Answer::Text(""),
+        Answer::Status(500, "down"),
+        Answer::Status(400, "refused"),
+        Answer::Raw("no json"),
+    ] {
+        let asr = FakeAsr::start(vec![Answer::Text(heard), second.clone()]);
+        t.set(Some(settings(&asr.url, 1)));
+        t.fill().await?;
+        let done = one(&mut t).await;
+        assert_eq!(
+            done,
+            Outcome::Written(calls[0].0, Written::Text),
+            "{second:?}"
+        );
+        assert!(asr.requests().len() > 1, "{second:?}");
+        assert_eq!(the_text(&pool).await, heard, "{second:?}");
+        assert!(t.server_states()[0].cooling_for.is_none(), "{second:?}");
+        assert_eq!(queued(&pool).await, []);
+        sqlx::query("DELETE FROM transcripts")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO transcription_queue (call_id, started_at, queued_at, next_try_at, state) \
+             VALUES ($1, $2, now(), now(), 'queued')",
+        )
+        .bind(calls[0].0)
+        .bind(calls[0].1)
+        .execute(&pool)
+        .await?;
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_street_list_a_call_is_heard_once(pool: PgPool) -> sqlx::Result<()> {
+    let asr = FakeAsr::start(vec![Answer::Text("1200 North Larkmore Avenue")]);
+    let (_root, _fence, mut t, _) = site(&pool, 1, &asr.url, 1).await;
+    t.fill().await?;
+    one(&mut t).await;
+    assert_eq!(asr.requests().len(), 1);
     Ok(())
 }
