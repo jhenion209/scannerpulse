@@ -8,6 +8,9 @@
 //! try moves along `queue::RETRY_AFTER`, so it stops recurring. A refusal of
 //! the call itself (4xx), or audio that cannot be read, counts against the
 //! call. After a lost lease nothing is written.
+//!
+//! A text with a street that was likely misheard is heard a second time, for
+//! its street notes (`streets`); whatever fails there, the first text stands.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -25,6 +28,7 @@ use crate::reader::MAX_FILE_BYTES;
 use crate::servers::{ServerState, Servers};
 use crate::settings::Transcription;
 use crate::store::{self, RecordError};
+use crate::streets;
 
 const DEFAULT_DB_LIMIT: Duration = Duration::from_secs(30);
 
@@ -168,6 +172,8 @@ impl Transcriber {
             };
             self.in_flight.insert(queued.call_id);
             self.jobs.spawn(request(
+                self.pool.clone(),
+                self.db_limit,
                 self.client.clone(),
                 settings.clone(),
                 server,
@@ -321,6 +327,8 @@ impl Transcriber {
 
 /// One request: reads the call's file and sends it.
 async fn request(
+    pool: PgPool,
+    db_limit: Duration,
     client: Client,
     settings: Arc<Transcription>,
     server: String,
@@ -351,7 +359,26 @@ async fn request(
                 terms: &settings.terms,
                 timeout: settings.request_timeout,
             };
-            client.transcribe(&request, &name, audio).await
+            let mut result = client.transcribe(&request, &name, audio.clone()).await;
+            if let Ok(heard) = &mut result {
+                match store::limited(db_limit, streets::doubts(&pool, &heard.text)).await {
+                    Ok(doubts) if doubts.is_empty() => {}
+                    Ok(doubts) => {
+                        let hints = streets::hints(&doubts);
+                        let prompt = format!("{}.", hints.join(", "));
+                        let again = Request {
+                            prompt: Some(&prompt),
+                            terms: &hints,
+                            ..request
+                        };
+                        if let Ok(second) = client.transcribe(&again, &name, audio).await {
+                            heard.text = streets::noted(&heard.text, &doubts, &second.text);
+                        }
+                    }
+                    Err(error) => log::warn(format!("no street notes for a call: {error}")),
+                }
+            }
+            result
         }
     };
     Done {

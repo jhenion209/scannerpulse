@@ -16,7 +16,7 @@ use scannerpulse::evaluation::{self, Draw};
 use scannerpulse::localtime::TimeHow;
 use scannerpulse::reader::{self, FileCall, ReadError};
 use scannerpulse::roles::{Function, Role};
-use scannerpulse::{accounts, favorites, ingest, jobs, lease, settings, talkgroups, web};
+use scannerpulse::{accounts, favorites, ingest, jobs, lease, settings, streets, talkgroups, web};
 use scannerpulse::{names, recorders};
 use serde_json::json;
 use sqlx::Row;
@@ -51,6 +51,9 @@ usage: scannerpulse db-update [--quiet]
        scannerpulse favorites list
        scannerpulse favorites set NAME SYSTEM/NUMBER...
        scannerpulse favorites remove NAME
+       scannerpulse streets
+       scannerpulse streets import FILE...
+       scannerpulse streets remove
        scannerpulse viewers
        scannerpulse rescan
        scannerpulse recorder list
@@ -158,6 +161,10 @@ settings    list, set or remove the administrator's settings; a value is JSON
             (text in double quotes, a number, true or false, or a list) and
             is checked as the parts that read it check it
 favorites   list, set or remove the named favorite lists of talkgroups
+streets     the street list that misheard street names are checked against: how
+            much it holds; replace it with the address ranges of the FILEs
+            (the .dbf of each county's ADDRFEAT file from the US Census
+            Bureau); or remove it, which ends the street notes
 viewers     list the open pages of every web host
 rescan      ask every running ingest to list its sources now
 recorder    the SDRTrunk folders calls are taken from: list them; add one,
@@ -356,6 +363,7 @@ enum Command {
     Admin(Admin),
     Settings(Settings),
     Favorites(Favorites),
+    Streets(Streets),
     Viewers,
     Jobs(Jobs),
     Rescan,
@@ -450,6 +458,14 @@ enum Data {
         undo: bool,
         confirm: Option<String>,
     },
+}
+
+/// The street list that misheard street names are checked against.
+#[derive(Debug, PartialEq, Eq)]
+enum Streets {
+    Show,
+    Import(Vec<PathBuf>),
+    Remove,
 }
 
 /// The recorders: the SDRTrunk folders ingest takes calls from.
@@ -825,6 +841,11 @@ fn parse(args: &[&str]) -> Option<Command> {
         ["admin", rest @ ..] => parse_admin(rest).map(Command::Admin),
         ["settings", rest @ ..] => parse_settings(rest).map(Command::Settings),
         ["favorites", rest @ ..] => parse_favorites(rest).map(Command::Favorites),
+        ["streets"] => Some(Command::Streets(Streets::Show)),
+        ["streets", "import", files @ ..] if !files.is_empty() => Some(Command::Streets(
+            Streets::Import(files.iter().map(PathBuf::from).collect()),
+        )),
+        ["streets", "remove"] => Some(Command::Streets(Streets::Remove)),
         ["viewers"] => Some(Command::Viewers),
         ["jobs", rest @ ..] => parse_jobs(rest).map(Command::Jobs),
         ["rescan"] => Some(Command::Rescan),
@@ -1299,6 +1320,7 @@ fn changes_something(command: &Command) -> bool {
         Command::Admin(admin) => !matches!(admin, Admin::List),
         Command::Settings(settings) => !matches!(settings, Settings::List),
         Command::Favorites(favorites) => !matches!(favorites, Favorites::List),
+        Command::Streets(streets) => !matches!(streets, Streets::Show),
         // Asked to type a name or a word (`--confirm` gives it): each
         // succeeds only once it was typed, and the change is made.
         Command::Data(
@@ -1517,6 +1539,13 @@ async fn execute(command: Option<Command>) -> ExitCode {
             Ok(code) => code,
             Err(error) => {
                 eprintln!("favorites: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(Command::Streets(command)) => match streets_command(command).await {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("streets: {error}");
                 ExitCode::FAILURE
             }
         },
@@ -2209,6 +2238,33 @@ async fn favorites_command(command: Favorites) -> CommandResult {
             favorites::remove(&mut conn, &name).await?;
             println!("{name} is removed");
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn streets_command(command: Streets) -> CommandResult {
+    // Every file is read before the old list is replaced: a wrong one ends
+    // the import, and the old list stays.
+    let blocks = match &command {
+        Streets::Show => None,
+        Streets::Import(files) => {
+            let mut blocks = Vec::new();
+            for file in files {
+                let read = std::fs::read(file).map_err(|error| error.to_string());
+                let found = read.and_then(|data| streets::read_dbf(&data));
+                blocks.extend(found.map_err(|why| format!("{}: {why}", file.display()))?);
+            }
+            Some(blocks)
+        }
+        Streets::Remove => Some(Vec::new()),
+    };
+    let mut conn = connect().await?;
+    if let Some(blocks) = blocks {
+        streets::replace(&mut conn, &blocks).await?;
+    }
+    match streets::held(&mut conn).await? {
+        (0, _) => println!("no street list: transcripts get no street notes"),
+        (names, sides) => println!("{names} streets, {sides} sides of blocks"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -3650,8 +3706,9 @@ async fn applied(conn: &mut PgConnection) -> sqlx::Result<Vec<i64>> {
 mod tests {
     use super::{
         Admin, Asr, Change, Command, Data, DbCommand, DbMove, Favorites, Jobs, Joined, NodeCommand,
-        RecorderCommand, Settings, StorageCommand, WENT_AHEAD, Waiting, answered_yes, as_typed,
-        changes_something, highlighted, parse, recorders, records, run_to_end, talkgroup_list,
+        RecorderCommand, Settings, StorageCommand, Streets, WENT_AHEAD, Waiting, answered_yes,
+        as_typed, changes_something, highlighted, parse, recorders, records, run_to_end,
+        talkgroup_list,
     };
     use scannerpulse::roles::Role;
     use std::path::PathBuf;
@@ -4267,6 +4324,8 @@ mod tests {
             &["rescan"],
             &["db", "switchover"],
             &["update", "--yes"],
+            &["streets", "import", "a.dbf"],
+            &["streets", "remove"],
         ] {
             let command = parse(args).unwrap_or_else(|| panic!("{args:?}"));
             assert!(changes_something(&command), "{args:?}");
@@ -4279,6 +4338,7 @@ mod tests {
             &["status"],
             &["audit", "--follow"],
             &["update", "--check"],
+            &["streets"],
         ] {
             let command = parse(args).unwrap_or_else(|| panic!("{args:?}"));
             assert!(!changes_something(&command), "{args:?}");
@@ -4331,6 +4391,24 @@ mod tests {
             highlighted("identify", true),
             "\u{1b}[1;33midentify\u{1b}[0m"
         );
+    }
+
+    #[test]
+    fn the_street_list_is_shown_imported_and_removed() {
+        assert_eq!(parse(&["streets"]), Some(Command::Streets(Streets::Show)));
+        assert_eq!(
+            parse(&["streets", "import", "a.dbf", "b.dbf"]),
+            Some(Command::Streets(Streets::Import(vec![
+                "a.dbf".into(),
+                "b.dbf".into()
+            ])))
+        );
+        assert_eq!(
+            parse(&["streets", "remove"]),
+            Some(Command::Streets(Streets::Remove))
+        );
+        assert_eq!(parse(&["streets", "import"]), None);
+        assert_eq!(parse(&["streets", "remove", "a.dbf"]), None);
     }
 
     #[test]

@@ -4,13 +4,15 @@
 //! divided by the words of every person's text. An average of each call's own
 //! rate would weigh a call of three words as much as a call of thirty.
 
-/// The words that are compared: the text in lowercase, with every character
+/// The words that are compared: the text without its street notes, which no one
+/// said, in lowercase, with every character
 /// that is not a letter, a digit, `_` or `-` read as a space. "Engine 13,"
 /// and "engine 13" are the same words; "10-4" stays one word. A word with
 /// another usual spelling is read in one form (see [`same_as`]), so that how a
 /// transcriber writes "gonna" or "five" is not counted as an error.
 pub fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
+    crate::streets::without_notes(text)
+        .to_lowercase()
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '_' || c == '-' {
@@ -167,6 +169,14 @@ mod tests {
         // Only whole words: "someone" and "tent" are not numbers.
         assert_eq!(w("someone tent"), vec!["someone", "tent"]);
         assert_eq!(errors(&w("we wanna go"), &w("we want to go")), 0);
+    }
+
+    #[test]
+    fn a_street_note_is_not_scored() {
+        let heard = "1200 North Larkmore Avenue [Larkmoor Ave?], a lift";
+        assert_eq!(w(heard), w("1200 North Larkmore Avenue, a lift"));
+        // What a person writes in brackets is.
+        assert_eq!(w("[noise] hello"), vec!["noise", "hello"]);
     }
 
     #[test]

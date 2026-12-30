@@ -52,6 +52,7 @@ pub mod status;
 pub mod steps;
 pub mod storage;
 pub mod store;
+pub mod streets;
 pub mod talkgroups;
 pub mod timeline;
 pub mod transcriber;

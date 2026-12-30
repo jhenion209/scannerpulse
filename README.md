@@ -659,6 +659,15 @@ already set in the environment wins. So far:
   below -0.5 is marked **Unclear** on the page (`unclear` in the API): it is
   likely wrong. The Azure APIs are not asked, so their texts are never marked.
 
+  With a street list (`streets import`, below), each address a machine heard
+  (a house number, a direction, a street) is looked up. When no such street
+  has that number on that side of town but one that sounds alike does, the
+  call is sent a second time with the likely addresses as the prompt. If that
+  gives the same street, the text gets a note behind the address:
+  `1200 North Larkmore Avenue [Larkmoor Ave?]`. The heard words stay, a search
+  finds the call by either name, and scoring (`asr report`) leaves the note
+  out. Transcripts written before stay as they are.
+
   A server's own `model` is sent, and kept with its transcripts, in place of
   `transcription.model`. Only an Azure server's URL may have a query, and
   only `api-version` with a date. Each key goes to its own API's servers
@@ -680,6 +689,14 @@ already set in the environment wins. So far:
   talkgroup): `UPDATE talkgroups SET transcribe = true WHERE ...`.
 - `transcribe --talkgroup SYSTEM/NUMBER --from DAY --to DAY [--yes]` queues the
   past calls of one talkgroup for transcription.
+- `streets` says how many streets the street list holds. `streets import
+  FILE...` replaces the list, and `streets remove` empties it, which ends the
+  street notes. The files are the US Census Bureau's address ranges, one a
+  county: `tl_YYYY_SSCCC_addrfeat.zip` in
+  `https://www2.census.gov/geo/tiger/TIGERYYYY/ADDRFEAT/`, where `SSCCC` is
+  the state's and county's code. Unpack it and import the `.dbf`; give every
+  county the recorders cover in one command. A file that is not such a table
+  is refused, and the old list stays.
 - `asr sample|todo|report|run` measure transcription against the text people
   saved, when the setting `improvement_module.enabled` is true:
   - `asr sample --set NAME --talkgroups FILE --calls N --days N
