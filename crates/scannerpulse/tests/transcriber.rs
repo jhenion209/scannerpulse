@@ -380,7 +380,7 @@ async fn a_second_listen_that_fails_or_disagrees_costs_the_call_nothing(
     let heard = "1200 North Larkmore Avenue";
     let (_root, _fence, mut t, calls) = site(&pool, 1, "http://192.0.2.1/", 1).await;
     for second in [
-        Answer::Text("1200 North Larkmore Avenue"),
+        Answer::Text("1200 North Larkmere Avenue"),
         Answer::Text(""),
         Answer::Status(500, "down"),
         Answer::Status(400, "refused"),
