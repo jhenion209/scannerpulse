@@ -294,4 +294,7 @@
   /* Stays in view while the long table scrolls under it. */
   .batch { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-block: 0.4rem; flex-wrap: wrap; }
   tr.picked { background: var(--surface); }
+  /* The switches are the last two columns: boxes under long headings. Set upright on a phone, the headings leave
+     the names room for whole words, and the table fits in a wide font too. */
+  @media (max-width: 480px) { th:nth-last-child(-n + 2) .sort { writing-mode: vertical-rl; } }
 </style>
