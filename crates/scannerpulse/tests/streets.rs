@@ -118,6 +118,34 @@ async fn a_misheard_street_is_written_as_the_list_has_it(pool: PgPool) {
     }
 }
 
+/// As two streets, the spellings would stand against each other, and neither
+/// be written.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_street_the_files_spell_in_two_ways_is_one_street(pool: PgPool) -> sqlx::Result<()> {
+    let blocks = [
+        block("N", "Lark Moor", "Ave", 1200, 1298),
+        block("N", "Larkmoor", "Ave", 1200, 1298),
+        block("N", "Larkmoor", "Ave", 1201, 1299),
+        block("N", "'Larkmoor", "Ave", 1200, 1298),
+        // The capital is right, however often the files leave it out.
+        block("E", "Maclarkin", "Rd", 1200, 1298),
+        block("E", "Maclarkin", "Rd", 1201, 1299),
+        block("E", "Mac Larkin", "Rd", 1200, 1298),
+        block("S", "Mc Fennimore", "St", 1200, 1298),
+    ];
+    let mut conn = pool.acquire().await?;
+    streets::replace(&mut conn, &blocks).await?;
+    assert_eq!(streets::held(&pool).await?, (3, 8));
+    for (text, want) in [
+        ("1200 North Larkmore Avenue", "1200 North Larkmoor Avenue"),
+        ("1200 East McLarkin Road", "1200 East MacLarkin Road"),
+        ("1200 South McFenimore St", "1200 South McFennimore St"),
+    ] {
+        assert_eq!(corrected(&pool, text, text).await, want);
+    }
+    Ok(())
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_address_that_may_be_right_or_fits_no_street_is_left_alone(pool: PgPool) {
     town(&pool).await;

@@ -7,7 +7,7 @@
 //! place of the heard one: `1200 North Larkmore Avenue` becomes
 //! `1200 North Larkmoor Avenue`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -210,6 +210,34 @@ fn split_name(full: &str) -> (String, String, String) {
     (direction.to_string(), words.join(" "), kind.to_string())
 }
 
+/// The name of each block's street, in one spelling for each street. The files
+/// have some streets in two ("Larkmoor" and "Lark Moor"), which would stand
+/// against each other as two streets, so that neither is ever written.
+fn one_spelling(blocks: &[Block]) -> Vec<String> {
+    let joined = |block: &Block| match block.name.split_once(' ') {
+        Some((clan @ ("Mc" | "Mac"), rest)) => format!("{clan}{rest}"),
+        _ => block.name.clone(),
+    };
+    let names: Vec<String> = blocks.iter().map(joined).collect();
+    let mut spellings: HashMap<String, BTreeMap<&str, usize>> = HashMap::new();
+    for name in &names {
+        let found = spellings.entry(plain(name)).or_default();
+        *found.entry(name).or_default() += 1;
+    }
+    // The commonest one, but "MacLarkin" however often the files have it as
+    // "Maclarkin": a capital inside a word is left out, never made up.
+    let inner_capital = |name: &str| {
+        let mut pairs = name.as_bytes().windows(2);
+        pairs.any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+    };
+    let kept = |name: &String| {
+        let found = spellings[&plain(name)].iter();
+        let best = found.max_by_key(|(name, times)| (inner_capital(name), **times));
+        best.map_or_else(|| name.clone(), |(best, _)| best.to_string())
+    };
+    names.iter().map(kept).collect()
+}
+
 /// Replaces the street list, at once; an empty one ends the corrections.
 pub async fn replace(conn: &mut PgConnection, blocks: &[Block]) -> sqlx::Result<()> {
     let text = |of: fn(&Block) -> &String| blocks.iter().map(of).cloned().collect::<Vec<_>>();
@@ -219,7 +247,7 @@ pub async fn replace(conn: &mut PgConnection, blocks: &[Block]) -> sqlx::Result<
         "INSERT INTO streets (name, direction, kind, low, high) \
          SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[])",
     )
-    .bind(text(|b| &b.name))
+    .bind(one_spelling(blocks))
     .bind(text(|b| &b.direction))
     .bind(text(|b| &b.kind))
     .bind(blocks.iter().map(|b| b.low).collect::<Vec<_>>())
