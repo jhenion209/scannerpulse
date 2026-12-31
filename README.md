@@ -700,8 +700,9 @@ already set in the environment wins. So far:
   county: `tl_YYYY_SSCCC_addrfeat.zip` in
   `https://www2.census.gov/geo/tiger/TIGERYYYY/ADDRFEAT/`, where `SSCCC` is
   the state's and county's code. Unpack it and import the `.dbf`; give every
-  county the recorders cover in one command. A file that is not such a table
-  is refused, and the old list stays.
+  county the recorders cover in one command. A street that the files spell in
+  more than one way is kept in the commonest one. A file that is not such a
+  table is refused, and the old list stays.
 - `asr sample|todo|report|run` measure transcription against the text people
   saved, when the setting `improvement_module.enabled` is true:
   - `asr sample --set NAME --talkgroups FILE --calls N --days N
