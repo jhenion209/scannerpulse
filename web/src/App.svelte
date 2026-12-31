@@ -148,7 +148,7 @@
   /** "Play new calls": once the page holds the call, play it if the player is free. */
   function playNew(call: Call | null) {
     const row = call && view.calls.find((c) => c.id === call.id);
-    // A search result playing holds the live player: new calls wait too.
+    // A search result, or the call in the edit dialog, holds the live player: new calls wait too.
     if (row && prefs.autoplayNew && !player.busy && !player.held) play(row);
   }
 

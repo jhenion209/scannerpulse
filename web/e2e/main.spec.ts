@@ -715,6 +715,67 @@ test('starting the live player by hand stops the result', async ({ page }) => {
   await expect(panel(page)).toContainText('No result playing');
 });
 
+const paused = (audio: Locator) => audio.evaluate((a: HTMLAudioElement) => a.paused);
+/** Waits until it sounds, then slows the 2 s call down, so that it is still sounding later in the test. */
+const soundsOn = async (audio: Locator) => {
+  await expect.poll(() => paused(audio)).toBe(false);
+  await audio.evaluate((a: HTMLAudioElement) => { a.playbackRate = 0.1; });
+};
+const editing = (page: Page) => page.getByRole('dialog', { name: 'Edit the text' });
+const clip = (page: Page) => editing(page).getByLabel('Recording of this call');
+
+test('the edit dialog plays its call as often as asked, and the live call waits until it closes', async ({ page }) => {
+  await page.goto('/');
+  await expect(rows(page)).toHaveCount(30);
+  const live = page.locator('footer.player audio');
+  await rows(page).nth(0).getByRole('button', { name: /^Play/ }).click();
+  await soundsOn(live);
+  const tr = await actionsOf(page, 2);
+  await tr.getByRole('button', { name: 'Edit text' }).click();
+  await expect(clip(page)).toHaveAttribute('src', `/audio/${await tr.getAttribute('data-id')}`);
+  const text = editing(page).getByLabel('Text');
+  expect((await clip(page).boundingBox())!.y).toBeLessThan((await text.boundingBox())!.y);
+  // Opening the dialog plays nothing and stops nothing.
+  expect(await paused(clip(page))).toBe(true);
+  expect(await paused(live)).toBe(false);
+  await text.fill('Half of a text');
+  for (let play = 1; play <= 2; play += 1) {
+    await clip(page).focus();
+    await page.keyboard.press('Space');
+    await expect.poll(() => paused(clip(page)), `play ${play}`).toBe(false);
+    await expect.poll(() => paused(live)).toBe(true);
+    await expect.poll(() => clip(page).evaluate((a: HTMLAudioElement) => a.ended), { timeout: 8000 }).toBe(true);
+  }
+  // Between two plays, while the text is typed, it stays silent.
+  expect(await paused(live)).toBe(true);
+  await expect(text).toHaveValue('Half of a text');
+  await editing(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(editing(page)).toBeHidden();
+  await expect.poll(() => paused(live)).toBe(false);
+});
+
+test('a search result waits while the edit dialog plays its call, and still holds the live call after', async ({ page }) => {
+  await page.goto('/');
+  await expect(rows(page)).toHaveCount(30);
+  const live = page.locator('footer.player audio');
+  const result = page.locator('dialog.panel audio');
+  await rows(page).nth(0).getByRole('button', { name: /^Play/ }).click();
+  await soundsOn(live);
+  await page.getByLabel('Words to search for').fill('responding');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  const tr = panelRows(page).first();
+  await tr.getByRole('button', { name: /^Play/ }).click();
+  await soundsOn(result);
+  await tr.locator('details.row-actions summary').click();
+  await tr.getByRole('button', { name: 'Edit text' }).click();
+  await clip(page).evaluate((a: HTMLAudioElement) => a.play());
+  await expect.poll(() => paused(result)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(editing(page)).toBeHidden();
+  await expect.poll(() => paused(result)).toBe(false);
+  expect(await paused(live)).toBe(true);
+});
+
 test('Escape closes the panel, takes the words out of the address and gives the focus back', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Words to search for').fill('station');
