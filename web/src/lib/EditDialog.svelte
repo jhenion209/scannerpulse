@@ -2,6 +2,7 @@
   import { editStartText, MAX_TEXT, textProblem } from './actions';
   import { fetchCall, saveTranscript, type Call } from './api';
   import { callTime } from './format';
+  import { player } from './playing.svelte';
   import { siteZone } from './status.svelte';
 
   let { call, onclose, onsaved }: {
@@ -35,6 +36,28 @@
     } else if (dialog.open) dialog.close();
   });
 
+  // The call is heard alone: from its first play until the dialog closes, the
+  // live player waits, and so does a search result that was sounding. They stay
+  // silent between two plays too, while the text is typed.
+  let goOn: (() => void) | null = null;
+  function hearAlone(clip: HTMLAudioElement) {
+    if (goOn) return;
+    const { held } = player;
+    const others = [...document.querySelectorAll('audio')].filter((audio) => audio !== clip && !audio.paused);
+    others.forEach((audio) => audio.pause());
+    player.held = true;
+    goOn = () => {
+      goOn = null;
+      player.held = held;
+      others.forEach((audio) => audio.play().catch(() => {}));
+    };
+  }
+
+  function closed() {
+    goOn?.();
+    onclose();
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!call || problem || saving || loading) return;
@@ -52,12 +75,13 @@
   }
 </script>
 
-<dialog bind:this={dialog} onclose={onclose} aria-labelledby="edit-title">
+<dialog bind:this={dialog} onclose={closed} aria-labelledby="edit-title">
   <form onsubmit={save}>
     <h2 id="edit-title">Edit the text</h2>
     {#if call}
       <!-- Measured against the epoch, the time always carries its date. -->
       <p class="about">{call.talkgroup_name ?? call.talkgroup} · {callTime(call.started_at, new Date(0), siteZone())}</p>
+      <audio controls src={`/audio/${call.id}`} aria-label="Recording of this call" onplay={(event) => hearAlone(event.currentTarget)}></audio>
     {/if}
     <label for="edit-text">Text</label>
     <textarea id="edit-text" bind:value={text} rows="7" maxlength={MAX_TEXT} aria-describedby="edit-count" disabled={loading} aria-busy={loading}></textarea>
@@ -79,6 +103,7 @@
   dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   h2 { margin: 0 0 0.3rem; font-size: 1.1rem; }
   .about { margin: 0 0 0.8rem; color: var(--muted); }
+  audio { display: block; width: 100%; height: 2.25rem; margin-bottom: 0.8rem; }
   label { display: block; font-weight: 600; margin-bottom: 0.3rem; }
   textarea {
     width: 100%; font: inherit; color: inherit; background: var(--bg); padding: 0.5rem;
